@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApplication } from '../src/app.js';
+import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
 
 export function harness() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
@@ -153,4 +154,20 @@ test('M1 store: task / checkpoint / intervention CRUD with transactional events'
     assert.equal(h.app.store.latestOpenIntervention(job.id), null);
     assert.equal(h.app.store.listInterventions(job.id)[0].resolution, 'CANCEL');
   } finally { h.close(); }
+});
+
+test('M1 task state machine allows spec transitions and rejects others', () => {
+  assert.ok(TASK_STATUSES.includes('PENDING'));
+  assert.ok(canTaskTransition('PENDING', 'READY'));
+  assert.ok(canTaskTransition('READY', 'RUNNING'));
+  assert.ok(canTaskTransition('RUNNING', 'VERIFYING'));
+  assert.ok(canTaskTransition('VERIFYING', 'PASSED'));
+  assert.ok(canTaskTransition('VERIFYING', 'FAILED'));
+  assert.ok(canTaskTransition('PASSED', 'COMMITTED'));
+  assert.ok(canTaskTransition('FAILED', 'READY'));
+  assert.ok(canTaskTransition('FAILED', 'ESCALATED'));
+  assert.ok(canTaskTransition('ESCALATED', 'READY'));
+  assert.ok(!canTaskTransition('COMMITTED', 'RUNNING'));
+  assert.ok(!canTaskTransition('PENDING', 'COMMITTED'));
+  assert.throws(() => assertTaskTransition('COMMITTED', 'READY'), /Invalid task transition/);
 });
