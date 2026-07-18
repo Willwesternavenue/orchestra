@@ -8,6 +8,7 @@ import { createApplication } from '../src/app.js';
 import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
 import { matchesAny, matchesGlob } from '../src/domain/glob.js';
 import { GitRunner, resolveGitBinary } from '../src/git/git-runner.js';
+import { CommandRunner } from '../src/commands/command-runner.js';
 
 export function harness() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
@@ -212,4 +213,39 @@ test('M1 git runner resolves a working binary and performs basic operations', ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('M1-AT-005/006: command allowlist denial and timeout enforcement', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const runner = new CommandRunner(h.app.store, h.app.config);
+
+    const denied = runner.run({
+      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
+      command: 'rm -rf /', timeoutSeconds: 5,
+      allowedCommands: ['node --version'], actor: 'TEST'
+    });
+    assert.equal(denied.status, 'DENIED');
+
+    const ok = runner.run({
+      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
+      command: 'node --version', timeoutSeconds: 5,
+      allowedCommands: ['node --version'], actor: 'TEST'
+    });
+    assert.equal(ok.status, 'OK');
+    assert.equal(ok.exitCode, 0);
+    assert.match(ok.stdout, /^v\d+/);
+
+    const timedOut = runner.run({
+      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
+      command: 'node --eval setInterval(()=>{},1000)', timeoutSeconds: 1,
+      allowedCommands: ['node --eval'], actor: 'TEST'
+    });
+    assert.equal(timedOut.status, 'TIMEOUT');
+
+    const types = h.app.jobs.events(job.id).map((event) => event.type);
+    assert.ok(types.includes('TOOL_CALL_DENIED'));
+    assert.ok(types.includes('TOOL_CALL_ALLOWED'));
+  } finally { h.close(); }
 });
