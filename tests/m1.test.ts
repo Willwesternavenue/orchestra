@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { createApplication } from '../src/app.js';
 import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
 import { matchesAny, matchesGlob } from '../src/domain/glob.js';
+import { GitRunner, resolveGitBinary } from '../src/git/git-runner.js';
 
 export function harness() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
@@ -186,4 +187,29 @@ test('M1 glob matcher supports * and **', () => {
   assert.ok(!matchesAny('orchestrator/config.json', ['src/**', 'tests/**']));
   assert.ok(matchesGlob('a?.txt', 'a?.txt'));
   assert.ok(!matchesGlob('a.txt', 'a?.txt'));
+});
+
+test('M1 git runner resolves a working binary and performs basic operations', () => {
+  const binary = resolveGitBinary({});
+  assert.ok(binary.length > 0);
+  const git = new GitRunner({});
+  assert.match(git.version(), /git version/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'orchestrator-git-'));
+  try {
+    git.init(dir);
+    writeFileSync(join(dir, 'a.txt'), 'hello\n');
+    git.addAll(dir);
+    git.commit(dir, 'chore: first');
+    const sha = git.revParse(dir);
+    assert.match(sha, /^[0-9a-f]{40}$/);
+    writeFileSync(join(dir, 'b.txt'), 'untracked\n');
+    assert.equal(git.statusPorcelain(dir).length, 1);
+    git.resetHard(dir, sha);
+    git.clean(dir);
+    assert.equal(git.statusPorcelain(dir).length, 0);
+    assert.ok(!existsSync(join(dir, 'b.txt')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
