@@ -1,0 +1,156 @@
+// @ts-nocheck
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createApplication } from '../src/app.js';
+
+export function harness() {
+  const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
+  mkdirSync(join(root, 'config'), { recursive: true });
+  mkdirSync(join(root, 'templates', 'm1-fixture-sample', 'src'), { recursive: true });
+  mkdirSync(join(root, 'templates', 'm1-fixture-sample', 'tests'), { recursive: true });
+  mkdirSync(join(root, 'examples', 'm1-fixtures'), { recursive: true });
+
+  writeFileSync(join(root, 'config/default.json'), JSON.stringify({
+    schema_version: '0.1',
+    storage: { home_dir: '.data', database_filename: 'test.sqlite' },
+    runtime: {
+      max_concurrent_jobs: 1,
+      max_concurrent_writers: 1,
+      max_parallel_readers: 2,
+      max_task_attempts: 3,
+      command_timeout_seconds: 60
+    },
+    currency: {
+      billing_currency: 'JPY',
+      provider_currency: 'USD',
+      usd_jpy_rate: 160,
+      rate_source: 'test-config'
+    },
+    git: { binary: 'git' }
+  }, null, 2));
+
+  // M1 サンプルテンプレート(依存ゼロの極小 Node パッケージ)
+  writeFileSync(join(root, 'templates/m1-fixture-sample/package.json'), JSON.stringify({
+    name: 'm1-fixture-sample', private: true, type: 'module'
+  }, null, 2));
+  writeFileSync(join(root, 'templates/m1-fixture-sample/src/index.js'),
+    'export function add(a, b) {\n  return a + b;\n}\n');
+  writeFileSync(join(root, 'templates/m1-fixture-sample/tests/index.test.js'),
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/index.js';\n\ntest('add', () => {\n  assert.equal(add(1, 2), 3);\n});\n");
+  writeFileSync(join(root, 'templates/m1-fixture-sample/network-allowlist.json'), JSON.stringify({ hosts: [] }));
+  writeFileSync(join(root, 'examples/project_spec.json'), JSON.stringify({
+    schema_version: '0.1', project: { id: 'PRJ-M1' }, acceptance_tests: [], out_of_scope: []
+  }));
+
+  // フィクスチャ: 成功2件 + 意図的失敗1件
+  writeFileSync(join(root, 'examples/m1-fixtures/fixture-greet.json'), JSON.stringify({
+    fixture_version: '0.1',
+    title: 'Add greet module',
+    files: [
+      { path: 'src/greet.js', content: 'export function greet(name) {\n  return `Hello, ${name}!`;\n}\n' },
+      { path: 'tests/greet.test.js', content: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { greet } from '../src/greet.js';\n\ntest('greet', () => {\n  assert.equal(greet('World'), 'Hello, World!');\n});\n" }
+    ],
+    allowed_write_globs: ['src/**', 'tests/**'],
+    forbidden_globs: [],
+    completion_commands: ['node --check src/greet.js', 'node --test tests/']
+  }, null, 2));
+  writeFileSync(join(root, 'examples/m1-fixtures/fixture-farewell.json'), JSON.stringify({
+    fixture_version: '0.1',
+    title: 'Add farewell module',
+    files: [
+      { path: 'src/farewell.js', content: 'export function farewell(name) {\n  return `Goodbye, ${name}.`;\n}\n' },
+      { path: 'tests/farewell.test.js', content: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { farewell } from '../src/farewell.js';\n\ntest('farewell', () => {\n  assert.equal(farewell('World'), 'Goodbye, World.');\n});\n" }
+    ],
+    allowed_write_globs: ['src/**', 'tests/**'],
+    forbidden_globs: [],
+    completion_commands: ['node --test tests/']
+  }, null, 2));
+  writeFileSync(join(root, 'examples/m1-fixtures/fixture-broken.json'), JSON.stringify({
+    fixture_version: '0.1',
+    title: 'Broken change (intentional)',
+    files: [
+      { path: 'tests/broken.test.js', content: "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('intentionally broken', () => {\n  assert.equal(1, 2);\n});\n" }
+    ],
+    allowed_write_globs: ['src/**', 'tests/**'],
+    forbidden_globs: [],
+    completion_commands: ['node --test tests/']
+  }, null, 2));
+
+  const app = createApplication({ cwd: root, homeDir: '.data' });
+  return {
+    root,
+    app,
+    request(overrides = {}) {
+      return {
+        schema_version: '0.1',
+        project_id: 'PRJ-M1',
+        project_name: 'm1-test-project',
+        source_spec_path: 'examples/project_spec.json',
+        docs_root: 'docs',
+        template_id: 'm1-fixture-sample',
+        delivery_mode: 'ZIP_ONLY',
+        sale_price_jpy: 100000,
+        cost_policy: { target_jpy: 7000, warning_jpy: 10000, hard_limit_jpy: 15000, integration_repair_reserve_jpy: 2000 },
+        currency_policy: { billing_currency: 'JPY', provider_currency: 'USD', usd_jpy_rate: 160, rate_source: 'test' },
+        runtime_policy: { max_wall_clock_minutes: 360, max_task_attempts: 3, max_concurrent_writers: 1 },
+        network_policy: {
+          mode: 'TEMPLATE_ALLOWLIST',
+          allowlist_path: 'templates/m1-fixture-sample/network-allowlist.json',
+          deny_unlisted: true
+        },
+        requested_gates: ['BUILD'],
+        ...overrides
+      };
+    },
+    close() {
+      app.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+}
+
+test('M1 store: task / checkpoint / intervention CRUD with transactional events', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const now = new Date().toISOString();
+
+    assert.equal(h.app.store.nextTaskSeq(job.id), 1);
+    h.app.store.insertTask({
+      job_id: job.id, id: 'TASK-001', type: 'FEATURE', title: 'first',
+      status: 'PENDING', dependencies: [], allowed_write_globs: ['src/**'],
+      forbidden_globs: [], completion_commands: ['node --version'],
+      fixture_path: 'examples/m1-fixtures/fixture-greet.json',
+      max_attempts: 3, attempt_count: 0, cost_budget: null, actual_cost: 0,
+      checkpoint_id: null, created_at: now, updated_at: now
+    }, { job_id: job.id, task_id: 'TASK-001', type: 'TASK_CREATED', actor: 'TEST', timestamp: now, metadata: {} });
+
+    const task = h.app.store.getTask(job.id, 'TASK-001');
+    assert.equal(task.status, 'PENDING');
+    assert.deepEqual(task.allowed_write_globs, ['src/**']);
+    assert.equal(h.app.store.nextTaskSeq(job.id), 2);
+
+    assert.equal(h.app.store.nextCheckpointSeq(job.id), 1);
+    h.app.store.insertCheckpoint({
+      job_id: job.id, checkpoint_id: 'CP-0001', task_id: null,
+      commit_sha: 'abc123', gate_status: 'SEED', created_at: now
+    }, { job_id: job.id, type: 'CHECKPOINT_CREATED', actor: 'TEST', timestamp: now, metadata: {} });
+    assert.equal(h.app.store.latestCheckpoint(job.id).checkpoint_id, 'CP-0001');
+
+    h.app.store.insertIntervention({
+      id: 'HI-1', job_id: job.id, task_id: 'TASK-001', reason: 'REPEATED_FAILURE',
+      resolution: null, checkpoint_id: null, direct_code_edit: 0,
+      note: null, operator: null, created_at: now, resolved_at: null
+    }, { job_id: job.id, type: 'HUMAN_INTERVENTION', actor: 'TEST', timestamp: now, metadata: {} });
+    assert.equal(h.app.store.latestOpenIntervention(job.id).id, 'HI-1');
+    h.app.store.resolveIntervention(
+      { id: 'HI-1', resolution: 'CANCEL', note: 'test', operator: 'TEST', resolved_at: now },
+      { job_id: job.id, type: 'HUMAN_INTERVENTION', actor: 'TEST', timestamp: now, metadata: { resolution: 'CANCEL' } }
+    );
+    assert.equal(h.app.store.latestOpenIntervention(job.id), null);
+    assert.equal(h.app.store.listInterventions(job.id)[0].resolution, 'CANCEL');
+  } finally { h.close(); }
+});

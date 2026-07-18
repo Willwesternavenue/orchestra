@@ -57,6 +57,59 @@ const MIGRATIONS = [
 
       CREATE INDEX IF NOT EXISTS idx_events_job_timestamp ON events(job_id, timestamp, id);
     `
+  },
+  {
+    version: 2,
+    sql: `
+      CREATE TABLE IF NOT EXISTS tasks (
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL,
+        dependencies_json TEXT NOT NULL,
+        allowed_write_globs_json TEXT NOT NULL,
+        forbidden_globs_json TEXT NOT NULL,
+        completion_commands_json TEXT NOT NULL,
+        fixture_path TEXT,
+        max_attempts INTEGER NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        cost_budget REAL,
+        actual_cost REAL NOT NULL DEFAULT 0,
+        checkpoint_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (job_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tasks_job_status ON tasks(job_id, status);
+
+      CREATE TABLE IF NOT EXISTS checkpoints (
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        checkpoint_id TEXT NOT NULL,
+        task_id TEXT,
+        commit_sha TEXT NOT NULL,
+        gate_status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (job_id, checkpoint_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS human_interventions (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        task_id TEXT,
+        reason TEXT NOT NULL,
+        resolution TEXT,
+        checkpoint_id TEXT,
+        direct_code_edit INTEGER NOT NULL DEFAULT 0,
+        note TEXT,
+        operator TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_interventions_job ON human_interventions(job_id, created_at);
+    `
   }
 ];
 
