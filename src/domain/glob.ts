@@ -1,6 +1,6 @@
 // @ts-nocheck
 
-const REGEX_SPECIALS = /[.+^${}()|[\]\\]/g;
+const REGEX_SPECIALS = /[.+?^${}()|[\]\\]/g;
 
 export function globToRegExp(pattern: string): RegExp {
   const parts = pattern.split('/');

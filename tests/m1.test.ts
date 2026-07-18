@@ -184,4 +184,6 @@ test('M1 glob matcher supports * and **', () => {
   assert.ok(matchesGlob('.env.local', '.env*'));
   assert.ok(matchesAny('tests/x.test.js', ['src/**', 'tests/**']));
   assert.ok(!matchesAny('orchestrator/config.json', ['src/**', 'tests/**']));
+  assert.ok(matchesGlob('a?.txt', 'a?.txt'));
+  assert.ok(!matchesGlob('a.txt', 'a?.txt'));
 });
