@@ -43,7 +43,7 @@ export class CommandRunner {
       killSignal: 'SIGKILL'
     });
     const durationMs = Date.now() - startedAt;
-    const timedOut = result.error?.code === 'ETIMEDOUT' || (result.signal != null && result.status == null);
+    const timedOut = result.error?.code === 'ETIMEDOUT';
     const status = timedOut ? 'TIMEOUT' : result.status === 0 ? 'OK' : 'FAILED';
 
     this.store.insertEvent({

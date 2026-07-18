@@ -244,6 +244,13 @@ test('M1-AT-005/006: command allowlist denial and timeout enforcement', () => {
     });
     assert.equal(timedOut.status, 'TIMEOUT');
 
+    const signalKilled = runner.run({
+      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
+      command: "node --eval process.kill(process.pid,'SIGTERM')", timeoutSeconds: 5,
+      allowedCommands: ['node --eval'], actor: 'TEST'
+    });
+    assert.equal(signalKilled.status, 'FAILED');
+
     const types = h.app.jobs.events(job.id).map((event) => event.type);
     assert.ok(types.includes('TOOL_CALL_DENIED'));
     assert.ok(types.includes('TOOL_CALL_ALLOWED'));
