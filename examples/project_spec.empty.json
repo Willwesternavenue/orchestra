@@ -1,0 +1,10 @@
+{
+  "schema_version": "0.1",
+  "project": {
+    "id": "PRJ-M0-EMPTY",
+    "name": "M0 Empty Job"
+  },
+  "features": [],
+  "acceptance_tests": [],
+  "out_of_scope": []
+}

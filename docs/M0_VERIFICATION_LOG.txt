@@ -1,0 +1,249 @@
+
+> autonomous-development-orchestrator@0.0.1 test
+> npm run clean && npm run build && node --test dist/tests/*.test.js
+
+
+> autonomous-development-orchestrator@0.0.1 clean
+> rm -rf dist
+
+
+> autonomous-development-orchestrator@0.0.1 build
+> tsc -p tsconfig.json
+
+TAP version 13
+# (node:4367) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: ORCH-AT-001: valid Build Request creates a job and JOB_CREATED event
+ok 1 - ORCH-AT-001: valid Build Request creates a job and JOB_CREATED event
+  ---
+  duration_ms: 12.397677
+  type: 'test'
+  ...
+# Subtest: ORCH-AT-002: invalid Build Request is rejected before job persistence
+ok 2 - ORCH-AT-002: invalid Build Request is rejected before job persistence
+  ---
+  duration_ms: 7.122205
+  type: 'test'
+  ...
+# Subtest: duplicate requested Job ID is rejected
+ok 3 - duplicate requested Job ID is rejected
+  ---
+  duration_ms: 6.746465
+  type: 'test'
+  ...
+# Subtest: valid state transitions are persisted with transactional events
+ok 4 - valid state transitions are persisted with transactional events
+  ---
+  duration_ms: 6.445488
+  type: 'test'
+  ...
+# Subtest: invalid state transition is rejected without changing job or event log
+ok 5 - invalid state transition is rejected without changing job or event log
+  ---
+  duration_ms: 4.390277
+  type: 'test'
+  ...
+# Subtest: pause and resume restore the prior state
+ok 6 - pause and resume restore the prior state
+  ---
+  duration_ms: 6.402734
+  type: 'test'
+  ...
+# Subtest: clock-stop and resume restore the prior state
+ok 7 - clock-stop and resume restore the prior state
+  ---
+  duration_ms: 5.237363
+  type: 'test'
+  ...
+# Subtest: cancel is terminal and further transitions are rejected
+ok 8 - cancel is terminal and further transitions are rejected
+  ---
+  duration_ms: 3.530331
+  type: 'test'
+  ...
+# Subtest: job data and events survive database reopen
+ok 9 - job data and events survive database reopen
+  ---
+  duration_ms: 9.675182
+  type: 'test'
+  ...
+1..9
+# tests 9
+# suites 0
+# pass 9
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 167.877204
+
+> autonomous-development-orchestrator@0.0.1 m0:demo
+> npm run build --silent && node dist/src/cli.js demo
+
+(node:4409) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{
+  "job": {
+    "id": "JOB-20260717-135823-A143",
+    "project_id": "PRJ-M0-EMPTY",
+    "project_name": "m0-empty-job",
+    "status": "READY",
+    "previous_status": null,
+    "input_version": "0.1",
+    "template_id": "nextjs-supabase-standard-v1",
+    "branch_name": null,
+    "current_commit": null,
+    "target_cost": 7000,
+    "warning_cost": 10000,
+    "hard_limit": 15000,
+    "actual_cost": 0,
+    "cost_mode": "NORMAL",
+    "billing_currency": "JPY",
+    "provider_currency": "USD",
+    "fx_rate_to_jpy": 160,
+    "fx_rate_source": "config/default.json",
+    "request": {
+      "schema_version": "0.1",
+      "project_id": "PRJ-M0-EMPTY",
+      "project_name": "m0-empty-job",
+      "source_spec_path": "examples/project_spec.empty.json",
+      "docs_root": "docs",
+      "template_id": "nextjs-supabase-standard-v1",
+      "delivery_mode": "ZIP_ONLY",
+      "sale_price_jpy": 100000,
+      "cost_policy": {
+        "target_jpy": 7000,
+        "warning_jpy": 10000,
+        "hard_limit_jpy": 15000,
+        "integration_repair_reserve_jpy": 2500
+      },
+      "currency_policy": {
+        "billing_currency": "JPY",
+        "provider_currency": "USD",
+        "usd_jpy_rate": 160,
+        "rate_source": "config/default.json"
+      },
+      "runtime_policy": {
+        "max_wall_clock_minutes": 360,
+        "max_task_attempts": 3,
+        "max_same_error_fingerprint": 2,
+        "max_integration_repair_tasks": 3,
+        "max_parallel_readers": 2,
+        "max_concurrent_writers": 1,
+        "flake_retries": 2
+      },
+      "network_policy": {
+        "mode": "TEMPLATE_ALLOWLIST",
+        "allowlist_path": "templates/nextjs-supabase-standard-v1/network-allowlist.json",
+        "deny_unlisted": true
+      },
+      "requested_gates": [
+        "BUILD",
+        "FUNCTIONAL",
+        "VISUAL",
+        "SECURITY",
+        "DELIVERY"
+      ]
+    },
+    "started_at": "2026-07-17T13:58:23.155Z",
+    "stopped_at": null,
+    "completed_at": null,
+    "failure_code": null,
+    "created_at": "2026-07-17T13:58:23.154Z",
+    "updated_at": "2026-07-17T13:58:23.157Z"
+  },
+  "events": [
+    {
+      "id": "EVT-9193215e-0ee9-4555-aa00-2e5533d4d01d",
+      "job_id": "JOB-20260717-135823-A143",
+      "task_id": null,
+      "type": "JOB_CREATED",
+      "actor": "M0_DEMO",
+      "timestamp": "2026-07-17T13:58:23.154Z",
+      "metadata": {
+        "project_id": "PRJ-M0-EMPTY",
+        "template_id": "nextjs-supabase-standard-v1",
+        "input_version": "0.1"
+      }
+    },
+    {
+      "id": "EVT-37257254-fc79-415a-ab45-2b16e85aac25",
+      "job_id": "JOB-20260717-135823-A143",
+      "task_id": null,
+      "type": "INPUT_VALIDATION_STARTED",
+      "actor": "M0_DEMO",
+      "timestamp": "2026-07-17T13:58:23.155Z",
+      "metadata": {
+        "from_status": "JOB_CREATED",
+        "to_status": "INPUT_VALIDATING",
+        "reason": "M0 skeleton demonstration"
+      }
+    },
+    {
+      "id": "EVT-c6670bbe-1b01-4adb-90a6-0d6ce97aaff7",
+      "job_id": "JOB-20260717-135823-A143",
+      "task_id": null,
+      "type": "WORKSPACE_PREPARATION_STARTED",
+      "actor": "M0_DEMO",
+      "timestamp": "2026-07-17T13:58:23.155Z",
+      "metadata": {
+        "from_status": "INPUT_VALIDATING",
+        "to_status": "WORKSPACE_PREPARING",
+        "reason": "M0 skeleton demonstration"
+      }
+    },
+    {
+      "id": "EVT-36008296-0c62-4673-ab48-38a26169c484",
+      "job_id": "JOB-20260717-135823-A143",
+      "task_id": null,
+      "type": "PLANNING_STARTED",
+      "actor": "M0_DEMO",
+      "timestamp": "2026-07-17T13:58:23.155Z",
+      "metadata": {
+        "from_status": "WORKSPACE_PREPARING",
+        "to_status": "PLANNING",
+        "reason": "M0 skeleton demonstration"
+      }
+    },
+    {
+      "id": "EVT-76cf1876-5cb4-4228-b75d-67b071ddbe3c",
+      "job_id": "JOB-20260717-135823-A143",
+      "task_id": null,
+      "type": "JOB_READY",
+      "actor": "M0_DEMO",
+      "timestamp": "2026-07-17T13:58:23.156Z",
+      "metadata": {
+        "from_status": "PLANNING",
+        "to_status": "READY",
+        "reason": "M0 skeleton demonstration"
+      }
+    },
+    {
+      "id": "EVT-1c252d22-ae42-4cb2-a3d5-8765de5d094e",
+      "job_id": "JOB-20260717-135823-A143",
+      "task_id": null,
+      "type": "JOB_PAUSED",
+      "actor": "M0_DEMO",
+      "timestamp": "2026-07-17T13:58:23.157Z",
+      "metadata": {
+        "from_status": "READY",
+        "to_status": "PAUSED",
+        "reason": "Demonstrate persisted pause state"
+      }
+    },
+    {
+      "id": "EVT-7b20e39c-dded-4331-a298-fe76b3760fd2",
+      "job_id": "JOB-20260717-135823-A143",
+      "task_id": null,
+      "type": "JOB_RESUMED",
+      "actor": "M0_DEMO",
+      "timestamp": "2026-07-17T13:58:23.157Z",
+      "metadata": {
+        "from_status": "PAUSED",
+        "to_status": "READY",
+        "reason": "Demonstrate resume to previous state",
+        "resumed_to": "READY"
+      }
+    }
+  ]
+}

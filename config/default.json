@@ -1,0 +1,31 @@
+{
+  "schema_version": "0.1",
+  "storage": {
+    "home_dir": ".orchestrator-data",
+    "database_filename": "orchestrator.sqlite"
+  },
+  "runtime": {
+    "max_concurrent_jobs": 1,
+    "max_concurrent_writers": 1,
+    "max_parallel_readers": 2,
+    "max_task_attempts": 3,
+    "max_same_error_fingerprint": 2,
+    "max_integration_repair_tasks": 3,
+    "flake_retries": 2,
+    "planning_regeneration_limit": 2,
+    "agent_turn_timeout_seconds": 300,
+    "command_timeout_seconds": 600,
+    "service_startup_timeout_seconds": 120,
+    "test_timeout_seconds": 900,
+    "task_timeout_minutes": 60,
+    "job_wall_clock_minutes": 360,
+    "workspace_retention_days": 14,
+    "artifact_retention_days": 30
+  },
+  "currency": {
+    "billing_currency": "JPY",
+    "provider_currency": "USD",
+    "usd_jpy_rate": 160.0,
+    "rate_source": "config/default.json"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "autonomous-development-orchestrator",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Phase 0A M0 skeleton for the autonomous development orchestrator",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run clean && npm run build && node --test dist/tests/*.test.js",
+    "cli": "npm run build --silent && node dist/src/cli.js",
+    "m0:demo": "npm run build --silent && node dist/src/cli.js demo",
+    "m0:verify": "npm test && npm run m0:demo"
+  },
+  "bin": {
+    "orchestrator": "./dist/src/cli.js"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "schema_version": "0.1",
+  "project_id": "PRJ-M0-EMPTY",
+  "project_name": "m0-empty-job",
+  "source_spec_path": "examples/project_spec.empty.json",
+  "docs_root": "docs",
+  "template_id": "nextjs-supabase-standard-v1",
+  "delivery_mode": "ZIP_ONLY",
+  "sale_price_jpy": 100000,
+  "cost_policy": {
+    "target_jpy": 7000,
+    "warning_jpy": 10000,
+    "hard_limit_jpy": 15000,
+    "integration_repair_reserve_jpy": 2500
+  },
+  "currency_policy": {
+    "billing_currency": "JPY",
+    "provider_currency": "USD",
+    "usd_jpy_rate": 160.0,
+    "rate_source": "config/default.json"
+  },
+  "runtime_policy": {
+    "max_wall_clock_minutes": 360,
+    "max_task_attempts": 3,
+    "max_same_error_fingerprint": 2,
+    "max_integration_repair_tasks": 3,
+    "max_parallel_readers": 2,
+    "max_concurrent_writers": 1,
+    "flake_retries": 2
+  },
+  "network_policy": {
+    "mode": "TEMPLATE_ALLOWLIST",
+    "allowlist_path": "templates/nextjs-supabase-standard-v1/network-allowlist.json",
+    "deny_unlisted": true
+  },
+  "requested_gates": ["BUILD", "FUNCTIONAL", "VISUAL", "SECURITY", "DELIVERY"]
+}

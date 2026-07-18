@@ -1,0 +1,12 @@
+# Build output
+dist/
+
+# Runtime data (SQLite DB, workspaces)
+.orchestrator-data/
+
+# Dependencies (none in M0/M1, but future-proof)
+node_modules/
+
+# Logs / temp
+*.log
+.DS_Store

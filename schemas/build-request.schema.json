@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/orchestrator/build-request.schema.json",
+  "title": "Build Request v0.1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "project_id",
+    "project_name",
+    "template_id",
+    "delivery_mode",
+    "sale_price_jpy",
+    "cost_policy",
+    "runtime_policy",
+    "network_policy",
+    "requested_gates"
+  ],
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "job_id": { "type": "string", "pattern": "^JOB-[A-Z0-9-]+$" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "project_name": { "type": "string", "minLength": 1 },
+    "source_spec_path": { "type": "string" },
+    "docs_root": { "type": "string" },
+    "template_id": { "type": "string", "minLength": 1 },
+    "delivery_mode": { "enum": ["ZIP_ONLY", "GITHUB_AND_ZIP"] },
+    "sale_price_jpy": { "type": "number", "exclusiveMinimum": 0 },
+    "cost_policy": {
+      "type": "object",
+      "required": ["target_jpy", "warning_jpy", "hard_limit_jpy"],
+      "properties": {
+        "target_jpy": { "type": "number", "minimum": 0 },
+        "warning_jpy": { "type": "number", "minimum": 0 },
+        "hard_limit_jpy": { "type": "number", "exclusiveMinimum": 0 },
+        "integration_repair_reserve_jpy": { "type": "number", "minimum": 0 }
+      }
+    },
+    "runtime_policy": {
+      "type": "object",
+      "required": ["max_concurrent_writers"],
+      "properties": {
+        "max_concurrent_writers": { "const": 1 }
+      }
+    },
+    "network_policy": { "type": "object" },
+    "requested_gates": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "enum": ["BUILD", "FUNCTIONAL", "VISUAL", "SECURITY", "DELIVERY"] }
+    }
+  },
+  "additionalProperties": true
+}

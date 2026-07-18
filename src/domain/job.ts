@@ -1,0 +1,100 @@
+// @ts-nocheck
+
+export const JOB_STATUSES = [
+  'JOB_CREATED',
+  'INPUT_VALIDATING',
+  'INPUT_REJECTED',
+  'WORKSPACE_PREPARING',
+  'PLANNING',
+  'PLAN_REJECTED',
+  'READY',
+  'TASK_RUNNING',
+  'TASK_VERIFYING',
+  'TASK_COMMITTED',
+  'TASK_REPAIRING',
+  'INTEGRATION_TESTING',
+  'INTEGRATION_REPAIRING',
+  'SECURITY_SCANNING',
+  'DOCUMENTING',
+  'PACKAGING',
+  'GATE_EVALUATING',
+  'COMPLETED',
+  'HUMAN_INTERVENTION_REQUIRED',
+  'PAUSED',
+  'CLOCK_STOPPED',
+  'COST_LIMIT_REACHED',
+  'CANCELLED',
+  'FAILED_SAFE'
+] as const;
+
+export type JobStatus = (typeof JOB_STATUSES)[number];
+
+export const TERMINAL_STATUSES = new Set<JobStatus>([
+  'INPUT_REJECTED',
+  'PLAN_REJECTED',
+  'COMPLETED',
+  'COST_LIMIT_REACHED',
+  'CANCELLED',
+  'FAILED_SAFE'
+]);
+
+const TRANSITIONS: Record<JobStatus, JobStatus[]> = {
+  JOB_CREATED: ['INPUT_VALIDATING', 'CANCELLED', 'FAILED_SAFE'],
+  INPUT_VALIDATING: ['INPUT_REJECTED', 'WORKSPACE_PREPARING', 'CANCELLED', 'FAILED_SAFE'],
+  INPUT_REJECTED: [],
+  WORKSPACE_PREPARING: ['PLANNING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  PLANNING: ['PLAN_REJECTED', 'READY', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  PLAN_REJECTED: [],
+  READY: ['TASK_RUNNING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  TASK_RUNNING: ['TASK_VERIFYING', 'TASK_REPAIRING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  TASK_VERIFYING: ['TASK_COMMITTED', 'TASK_REPAIRING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  TASK_COMMITTED: ['TASK_RUNNING', 'INTEGRATION_TESTING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  TASK_REPAIRING: ['TASK_VERIFYING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  INTEGRATION_TESTING: ['INTEGRATION_REPAIRING', 'SECURITY_SCANNING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  INTEGRATION_REPAIRING: ['INTEGRATION_TESTING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  SECURITY_SCANNING: ['DOCUMENTING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  DOCUMENTING: ['PACKAGING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  PACKAGING: ['GATE_EVALUATING', 'HUMAN_INTERVENTION_REQUIRED', 'CANCELLED', 'FAILED_SAFE'],
+  GATE_EVALUATING: ['COMPLETED', 'HUMAN_INTERVENTION_REQUIRED', 'FAILED_SAFE'],
+  COMPLETED: [],
+  HUMAN_INTERVENTION_REQUIRED: ['READY', 'TASK_RUNNING', 'INTEGRATION_TESTING', 'CANCELLED', 'FAILED_SAFE'],
+  PAUSED: [],
+  CLOCK_STOPPED: [],
+  COST_LIMIT_REACHED: [],
+  CANCELLED: [],
+  FAILED_SAFE: []
+};
+
+export function isJobStatus(value: string): value is JobStatus {
+  return JOB_STATUSES.includes(value as JobStatus);
+}
+
+export function isTerminalStatus(status: JobStatus): boolean {
+  return TERMINAL_STATUSES.has(status);
+}
+
+export function canPause(status: JobStatus): boolean {
+  return !isTerminalStatus(status) && status !== 'PAUSED' && status !== 'CLOCK_STOPPED';
+}
+
+export function canClockStop(status: JobStatus): boolean {
+  return canPause(status);
+}
+
+export function canTransition(from: JobStatus, to: JobStatus): boolean {
+  if (to === 'PAUSED') return canPause(from);
+  if (to === 'CLOCK_STOPPED') return canClockStop(from);
+  return TRANSITIONS[from].includes(to);
+}
+
+export function assertTransition(from: JobStatus, to: JobStatus): void {
+  if (!canTransition(from, to)) {
+    throw new Error(`Invalid job transition: ${from} -> ${to}`);
+  }
+}
+
+export function allowedTransitions(status: JobStatus): JobStatus[] {
+  if (isTerminalStatus(status)) return [];
+  if (status === 'PAUSED' || status === 'CLOCK_STOPPED') return [];
+  return [...TRANSITIONS[status], 'PAUSED', 'CLOCK_STOPPED'];
+}

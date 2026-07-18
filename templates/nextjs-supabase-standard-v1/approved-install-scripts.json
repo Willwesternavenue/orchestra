@@ -1,0 +1,6 @@
+{
+  "schema_version": "0.1",
+  "template_id": "nextjs-supabase-standard-v1",
+  "packages": [],
+  "notes": "Default deny. Add only reviewed install/postinstall scripts."
+}

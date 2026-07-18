@@ -1,0 +1,12 @@
+{
+  "schema_version": "0.1",
+  "template_id": "nextjs-supabase-standard-v1",
+  "measured_at": null,
+  "hosts": [
+    "registry.npmjs.org",
+    "api.github.com",
+    "github.com",
+    "codeload.github.com"
+  ],
+  "notes": "Phase 0A placeholder. M3 dependency installation must re-measure and update this list."
+}

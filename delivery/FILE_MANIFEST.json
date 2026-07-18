@@ -1,0 +1,263 @@
+{
+  "artifact": "autonomous-development-orchestrator-m0",
+  "version": "0.0.1",
+  "specification": "Autonomous Orchestrator v0.2",
+  "m0_status": "PASS",
+  "files": [
+    {
+      "path": "gitignore",
+      "size_bytes": 127,
+      "sha256": "07b0fe945b2f7c7020db422cc2dfc500a6401d9a8dc53933844318b7cf64fff6"
+    },
+    {
+      "path": "README.md",
+      "size_bytes": 1758,
+      "sha256": "fb1bace2d2ffe18e4c8662b0da8fb0bc529c7a1eb49ea36f2da50d41c67fec94"
+    },
+    {
+      "path": "config/default.json",
+      "size_bytes": 856,
+      "sha256": "f1fafe4580c9c00dede33cd30b8f4d7d97354d7d6c70bd26d7d5a5b136073ffd"
+    },
+    {
+      "path": "dist/src/app.js",
+      "size_bytes": 541,
+      "sha256": "77089c4b84a489ed1d60aaa6a8d348c02ca3ab43b5e29451e228679131b9f5d2"
+    },
+    {
+      "path": "dist/src/app.js.map",
+      "size_bytes": 570,
+      "sha256": "4f2f8ff47a9e3e13e44414ce784ef57164329b2921927deca5416680bdb309cb"
+    },
+    {
+      "path": "dist/src/cli.js",
+      "size_bytes": 5425,
+      "sha256": "0c26060e5423cf31119756e5b84c3f84ffcddf0fbd31b0447db48c57e5188c9c"
+    },
+    {
+      "path": "dist/src/cli.js.map",
+      "size_bytes": 5831,
+      "sha256": "3174cb6d69b0fb5c0d8587d337278d627c5fb8cfd6541beaba4b5cc873a7fb59"
+    },
+    {
+      "path": "dist/src/config/load-config.js",
+      "size_bytes": 1374,
+      "sha256": "9c9c828a54392a54eb4d71b33c9f94ef7d34cf50e85381ccf1548e542bf7f7e1"
+    },
+    {
+      "path": "dist/src/config/load-config.js.map",
+      "size_bytes": 1458,
+      "sha256": "75681a5909394011015e3d45cdc8d7b8dfb5cd31ae76af543575e10447f76940"
+    },
+    {
+      "path": "dist/src/control-plane/build-request.js",
+      "size_bytes": 2304,
+      "sha256": "84935c08a2512a355f2424d904aa5217a26efd9fe1fb7d8319e7d1c570194491"
+    },
+    {
+      "path": "dist/src/control-plane/build-request.js.map",
+      "size_bytes": 2288,
+      "sha256": "dddaf45d3ec6a17c44833513481b8400a66e1dab67822964119299c94b932836"
+    },
+    {
+      "path": "dist/src/control-plane/job-service.js",
+      "size_bytes": 7119,
+      "sha256": "5cd03a3cdf1c86e842c3579aac3a30caea5d7b1b8ba5eb0d665742648e16cb82"
+    },
+    {
+      "path": "dist/src/control-plane/job-service.js.map",
+      "size_bytes": 6969,
+      "sha256": "3c58b9ca20e6d434029dd12752f1d9ff49fa79e40777a0ce2609baffe10cccac"
+    },
+    {
+      "path": "dist/src/db/database.js",
+      "size_bytes": 3422,
+      "sha256": "d9358749901cf93b74700d844c9b306a53c6ca315850b0085d48f0a55f3bcad2"
+    },
+    {
+      "path": "dist/src/db/database.js.map",
+      "size_bytes": 1743,
+      "sha256": "241f9d9ca31cff1214fcc990b8fc3e1ceb8c7ac968afa6f4c7ac83f38a7210f1"
+    },
+    {
+      "path": "dist/src/domain/job.js",
+      "size_bytes": 3554,
+      "sha256": "9391ed9d105e2d33d48704faf5a070a32b20e570550087466445cb060a711be4"
+    },
+    {
+      "path": "dist/src/domain/job.js.map",
+      "size_bytes": 2880,
+      "sha256": "ba11f852a386f9372b4b6179959d7677b4512f2b3dc514c9140265d20f12276c"
+    },
+    {
+      "path": "dist/src/events/event-types.js",
+      "size_bytes": 1069,
+      "sha256": "a547a5df7e0979de2e0da8bcaccae7350a9cfeacef0ad05bda3a8dbc72ad419d"
+    },
+    {
+      "path": "dist/src/events/event-types.js.map",
+      "size_bytes": 713,
+      "sha256": "9cc89fad606ad5cb09485ea623cc17197e9e5ed6714375418e606671d36432d9"
+    },
+    {
+      "path": "dist/src/storage/orchestrator-store.js",
+      "size_bytes": 4687,
+      "sha256": "196bb4f9f24c8aa58b23397b18c2b6b21cd9bdf5c2a1d74592aebe1d694cf807"
+    },
+    {
+      "path": "dist/src/storage/orchestrator-store.js.map",
+      "size_bytes": 4156,
+      "sha256": "38be22dc3c5f5c9f109ff27bd35d53900d31aa62a87251b5374d5f676f0ef72c"
+    },
+    {
+      "path": "dist/tests/m0.test.js",
+      "size_bytes": 7994,
+      "sha256": "98eb6c9c5e2fe04af135a99246ad0ef368d8546fc67a772d6e5a519b52dd64d3"
+    },
+    {
+      "path": "dist/tests/m0.test.js.map",
+      "size_bytes": 8892,
+      "sha256": "60f1d7b8893400e787642f1d2343564963c510ec719085f555ecef482568d44f"
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "size_bytes": 831,
+      "sha256": "ee91aaedee4ea84bec21a1fcec5750e2e9988fb6e572f49b09e8041baddb9fff"
+    },
+    {
+      "path": "docs/AUTONOMOUS_ORCHESTRATOR_SPEC_v0.2.md",
+      "size_bytes": 51874,
+      "sha256": "42f7b062c2932f7c2676444b4034c85a67614bd22d307efe294d90e027eea034"
+    },
+    {
+      "path": "docs/CHANGELOG.md",
+      "size_bytes": 198,
+      "sha256": "95f4548595d17f51ae4ab68a1589984476e62fccc5d71edb21d68bd06a1aae7f"
+    },
+    {
+      "path": "docs/KNOWN_LIMITATIONS.md",
+      "size_bytes": 596,
+      "sha256": "5a1e421613dd36710d825208cc61af08e720a466474cc952e746717d37ef3ab9"
+    },
+    {
+      "path": "docs/M0_ACCEPTANCE.md",
+      "size_bytes": 437,
+      "sha256": "5b94040a5fefca735735517f8bd9be2aa800983998178ba273f9e5057a488328"
+    },
+    {
+      "path": "docs/M0_COMPLETION_REPORT.md",
+      "size_bytes": 1924,
+      "sha256": "b77f5cc37797b5691a4d9ac090189e03c2012fd1facbe14d6974b3add4c68df9"
+    },
+    {
+      "path": "docs/M0_VERIFICATION_LOG.txt",
+      "size_bytes": 7333,
+      "sha256": "ec90df8e9ffb097c8dfb66db41e02533248376569ccf18528a0abf95e6f9902d"
+    },
+    {
+      "path": "docs/OPERATIONS.md",
+      "size_bytes": 870,
+      "sha256": "55c52e6085b42f7cc222c33505243e3ecd349e66cec75c5584902c7af063aa2f"
+    },
+    {
+      "path": "examples/empty-build-request.json",
+      "size_bytes": 1095,
+      "sha256": "d700bbce2a365e4f87bc63fde186fce7fb2cebcea57e0894895623e9de36313c"
+    },
+    {
+      "path": "examples/project_spec.empty.json",
+      "size_bytes": 169,
+      "sha256": "92dc6c3bfa37c1635923b3d501fe4c833f2685755992b7cb068a0e4f05c25f5d"
+    },
+    {
+      "path": "orchestrator-output/.gitkeep",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "package-lock.json",
+      "size_bytes": 354,
+      "sha256": "4db0e99baae75d81782eaa06c2413761b1aa7f6a47f8ded51045e7c192dbaee0"
+    },
+    {
+      "path": "package.json",
+      "size_bytes": 642,
+      "sha256": "d29061e31b94d5ffed0c2303f9f16f458b1e778bbd7e055ba7d0f7a3ea458d69"
+    },
+    {
+      "path": "schemas/build-request.schema.json",
+      "size_bytes": 1770,
+      "sha256": "194dd048cd6669ff657d6f1e530a8f09d40c949b0b3bab9b4ebc81c7a5da87ab"
+    },
+    {
+      "path": "src/api/README.md",
+      "size_bytes": 145,
+      "sha256": "1c988bf4eed4e2f97beee13c3fd6ffe4860f4781f244594df562430d0c6fea97"
+    },
+    {
+      "path": "src/app.ts",
+      "size_bytes": 495,
+      "sha256": "54d620619159cef00ed198496eb30463806a48245c3b6a6121ebd52cf6fa8def"
+    },
+    {
+      "path": "src/cli.ts",
+      "size_bytes": 5105,
+      "sha256": "f6f26c541601fc52b4a629c385ed5f56ad57e95cf681b2d10e75a65b9d7e7203"
+    },
+    {
+      "path": "src/config/load-config.ts",
+      "size_bytes": 1730,
+      "sha256": "bfb79779c44e42298b12a923fe7c97422b42f36fb564ab46e9fec1d619d1998a"
+    },
+    {
+      "path": "src/control-plane/build-request.ts",
+      "size_bytes": 2184,
+      "sha256": "f85ec63a7df869fb3d35c422fc0b74f1d68533ae0f04686ccf6d29cc02309e25"
+    },
+    {
+      "path": "src/control-plane/job-service.ts",
+      "size_bytes": 6537,
+      "sha256": "3c664ea269a9756fe24a1d72e3efa3a4c49d39eefdb3d2b2d4c0f2075085d4d6"
+    },
+    {
+      "path": "src/db/database.ts",
+      "size_bytes": 3214,
+      "sha256": "4093059b87de01881fcf02ed87832c9769f28ea25c0c1d164c6557a18e08326f"
+    },
+    {
+      "path": "src/domain/job.ts",
+      "size_bytes": 3657,
+      "sha256": "7e22fb303c09a1f3a38154f17d59a9f7a34df83e861a5724518ce6b072e7021b"
+    },
+    {
+      "path": "src/events/event-types.ts",
+      "size_bytes": 1009,
+      "sha256": "de45caf43a3b19172e981ad2aba0317a70622f7864ee23858737115318d57f9d"
+    },
+    {
+      "path": "src/storage/orchestrator-store.ts",
+      "size_bytes": 4644,
+      "sha256": "ad14ba8d5a0fb26817d05a2c385fbb0de086587d872431d4789e07fce1185d06"
+    },
+    {
+      "path": "templates/nextjs-supabase-standard-v1/approved-install-scripts.json",
+      "size_bytes": 171,
+      "sha256": "7c0b19db29ca7ea879b5ff3e27e2ed7aa6bfa876fcb1438a69ea37d7db3a1d02"
+    },
+    {
+      "path": "templates/nextjs-supabase-standard-v1/network-allowlist.json",
+      "size_bytes": 312,
+      "sha256": "e54b2c42d57a20f6481381ed8b69e4786499f79fb0048ca2c7a60be3c8b80e62"
+    },
+    {
+      "path": "tests/m0.test.ts",
+      "size_bytes": 7099,
+      "sha256": "892fed84dd1d7f8fe47cbbd12278a9f1555a4a8e97ebc0df15272c93f43fd9a7"
+    },
+    {
+      "path": "tsconfig.json",
+      "size_bytes": 446,
+      "sha256": "4d92992e5306911c60305843d81df2ceaa8136f5c38fb1991bc0811a85dbcd30"
+    }
+  ]
+}
