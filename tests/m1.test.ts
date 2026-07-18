@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApplication } from '../src/app.js';
 import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
+import { matchesAny, matchesGlob } from '../src/domain/glob.js';
 
 export function harness() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
@@ -170,4 +171,17 @@ test('M1 task state machine allows spec transitions and rejects others', () => {
   assert.ok(!canTaskTransition('COMMITTED', 'RUNNING'));
   assert.ok(!canTaskTransition('PENDING', 'COMMITTED'));
   assert.throws(() => assertTaskTransition('COMMITTED', 'READY'), /Invalid task transition/);
+});
+
+test('M1 glob matcher supports * and **', () => {
+  assert.ok(matchesGlob('src/greet.js', 'src/**'));
+  assert.ok(matchesGlob('src/a/b/greet.js', 'src/**'));
+  assert.ok(matchesGlob('src/a/b/x.js', 'src/**/x.js'));
+  assert.ok(matchesGlob('src/x.js', 'src/**/x.js'));
+  assert.ok(matchesGlob('src/greet.js', 'src/*.js'));
+  assert.ok(!matchesGlob('src/a/greet.js', 'src/*.js'));
+  assert.ok(!matchesGlob('lib/greet.js', 'src/**'));
+  assert.ok(matchesGlob('.env.local', '.env*'));
+  assert.ok(matchesAny('tests/x.test.js', ['src/**', 'tests/**']));
+  assert.ok(!matchesAny('orchestrator/config.json', ['src/**', 'tests/**']));
 });
