@@ -18,6 +18,6 @@
   "forbidden_globs": [],
   "completion_commands": [
     "node --check src/greet.js",
-    "node --test tests/"
+    "node --test tests/*.test.js"
   ]
 }

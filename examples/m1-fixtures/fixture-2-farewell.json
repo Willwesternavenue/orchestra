@@ -17,6 +17,6 @@
   ],
   "forbidden_globs": [],
   "completion_commands": [
-    "node --test tests/"
+    "node --test tests/*.test.js"
   ]
 }
