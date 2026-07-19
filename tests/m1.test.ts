@@ -324,5 +324,18 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
       () => h.app.tasks.applyFixture(job.id, t3.id, workspace_path, 'TEST'),
       /outside allowed write scope/
     );
+
+    // 許可 glob が全許可でも DEFAULT_FORBIDDEN_GLOBS で拒否される
+    writeFileSync(join(h.root, 'examples/m1-fixtures/fixture-forbidden.json'), JSON.stringify({
+      fixture_version: '0.1', title: 'forbidden target',
+      files: [{ path: 'orchestrator/hack.js', content: 'x' }],
+      allowed_write_globs: ['**'], forbidden_globs: [],
+      completion_commands: ['node --version']
+    }));
+    const t4 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-forbidden.json'), { actor: 'TEST' });
+    assert.throws(
+      () => h.app.tasks.applyFixture(job.id, t4.id, workspace_path, 'TEST'),
+      /outside allowed write scope/
+    );
   } finally { h.close(); }
 });
