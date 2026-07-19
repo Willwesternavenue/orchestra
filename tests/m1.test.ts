@@ -256,3 +256,30 @@ test('M1-AT-005/006: command allowlist denial and timeout enforcement', () => {
     assert.ok(types.includes('TOOL_CALL_ALLOWED'));
   } finally { h.close(); }
 });
+
+test('M1-AT-001: workspace created from template with branch, tag, and SEED checkpoint', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { job: updated, workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+
+    assert.equal(updated.status, 'READY');
+    assert.equal(updated.branch_name, `build/${job.id}`);
+    assert.match(updated.current_commit, /^[0-9a-f]{40}$/);
+    assert.ok(existsSync(join(workspace_path, 'package.json')));
+    assert.ok(existsSync(join(workspace_path, 'src/index.js')));
+    assert.ok(existsSync(join(workspace_path, '.git')));
+
+    const checkpoints = h.app.store.listCheckpoints(job.id);
+    assert.equal(checkpoints.length, 1);
+    assert.equal(checkpoints[0].checkpoint_id, 'CP-0001');
+    assert.equal(checkpoints[0].gate_status, 'SEED');
+    assert.equal(checkpoints[0].commit_sha, updated.current_commit);
+
+    const types = h.app.jobs.events(job.id).map((event) => event.type);
+    assert.ok(types.includes('WORKSPACE_CREATED'));
+    assert.ok(types.includes('CHECKPOINT_CREATED'));
+
+    assert.throws(() => h.app.workspaces.create(job.id, 'TEST'), /already exists|cannot be created/);
+  } finally { h.close(); }
+});
