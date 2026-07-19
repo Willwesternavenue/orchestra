@@ -339,3 +339,64 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
     );
   } finally { h.close(); }
 });
+
+test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; rollback restores state', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+
+    h.app.tasks.nextRunnable(job.id);
+    h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
+
+    // diff なしで PASSED → commit は拒否される
+    h.app.tasks.setStatus(job.id, t1.id, 'VERIFYING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
+    assert.throws(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /no changes to commit/);
+
+    // フィクスチャ適用後は commit 成功
+    h.app.tasks.applyFixture(job.id, t1.id, workspace_path, 'TEST');
+    const checkpoint = h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    assert.equal(checkpoint.checkpoint_id, 'CP-0002');
+    assert.equal(checkpoint.gate_status, 'TASK_GREEN');
+    const committedTask = h.app.tasks.get(job.id, t1.id);
+    assert.equal(committedTask.status, 'COMMITTED');
+    assert.equal(committedTask.checkpoint_id, 'CP-0002');
+    assert.equal(h.app.jobs.get(job.id).current_commit, checkpoint.commit_sha);
+
+    // rollback: 汚れたワークスペースが checkpoint へ戻り、証拠が保存される
+    writeFileSync(join(workspace_path, 'src/greet.js'), 'broken content\n');
+    writeFileSync(join(workspace_path, 'src/junk.js'), 'untracked junk\n');
+    const result = h.app.checkpoints.rollback(job.id, {
+      taskId: t1.id, checkpointId: 'CP-0002', reason: 'test rollback', attempt: 1, actor: 'TEST'
+    });
+    assert.equal(h.app.git.statusPorcelain(workspace_path).length, 0);
+    assert.equal(h.app.git.revParse(workspace_path), checkpoint.commit_sha);
+    assert.ok(!existsSync(join(workspace_path, 'src/junk.js')));
+    assert.match(readFileSync(join(workspace_path, 'src/greet.js'), 'utf8'), /Hello/);
+    assert.ok(existsSync(join(result.evidence_path, 'diff.patch')));
+    assert.ok(existsSync(join(result.evidence_path, 'untracked.txt')));
+    assert.ok(existsSync(join(result.evidence_path, 'meta.json')));
+
+    const types = h.app.jobs.events(job.id).map((event) => event.type);
+    assert.ok(types.includes('ROLLBACK_STARTED'));
+    assert.ok(types.includes('ROLLBACK_COMPLETED'));
+  } finally { h.close(); }
+});
+
+test('M1-AT-004: out-of-scope changes are rejected at commit', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    h.app.tasks.nextRunnable(job.id);
+    h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'VERIFYING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
+
+    writeFileSync(join(workspace_path, 'rogue.txt'), 'outside scope\n');
+    assert.throws(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /outside allowed write scope/);
+  } finally { h.close(); }
+});
