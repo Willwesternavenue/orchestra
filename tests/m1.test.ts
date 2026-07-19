@@ -283,3 +283,46 @@ test('M1-AT-001: workspace created from template with branch, tag, and SEED chec
     assert.throws(() => h.app.workspaces.create(job.id, 'TEST'), /already exists|cannot be created/);
   } finally { h.close(); }
 });
+
+test('M1 task service: fixture task creation, ordering, and scope-checked apply', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    assert.equal(t1.id, 'TASK-001');
+    assert.equal(t1.status, 'PENDING');
+    assert.equal(t1.max_attempts, 3);
+    const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-farewell.json'), {
+      actor: 'TEST', dependencies: [t1.id], maxAttempts: 2
+    });
+    assert.equal(t2.id, 'TASK-002');
+    assert.equal(t2.max_attempts, 2);
+
+    // t1 が先に READY 昇格、t2 は依存未達で BLOCKED
+    const first = h.app.tasks.nextRunnable(job.id);
+    assert.equal(first.id, 'TASK-001');
+    assert.equal(first.status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, 'TASK-002').status, 'BLOCKED');
+
+    // フィクスチャ適用: 許可範囲内に書き込まれる
+    h.app.tasks.setStatus(job.id, 'TASK-001', 'RUNNING', { actor: 'TEST' });
+    const written = h.app.tasks.applyFixture(job.id, 'TASK-001', workspace_path, 'TEST');
+    assert.deepEqual(written.sort(), ['src/greet.js', 'tests/greet.test.js']);
+    assert.ok(existsSync(join(workspace_path, 'src/greet.js')));
+
+    // 範囲外フィクスチャは拒否される
+    writeFileSync(join(h.root, 'examples/m1-fixtures/fixture-out-of-scope.json'), JSON.stringify({
+      fixture_version: '0.1', title: 'escape attempt',
+      files: [{ path: 'orchestrator/hack.js', content: 'x' }],
+      allowed_write_globs: ['src/**'], forbidden_globs: [],
+      completion_commands: ['node --version']
+    }));
+    const t3 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-out-of-scope.json'), { actor: 'TEST' });
+    assert.throws(
+      () => h.app.tasks.applyFixture(job.id, t3.id, workspace_path, 'TEST'),
+      /outside allowed write scope/
+    );
+  } finally { h.close(); }
+});
