@@ -6,6 +6,8 @@ import { GitRunner } from './git/git-runner.js';
 import { WorkspaceManager } from './workspace/workspace-manager.js';
 import { TaskService } from './tasks/task-service.js';
 import { CheckpointService } from './git/checkpoint-service.js';
+import { CommandRunner } from './commands/command-runner.js';
+import { BuildRunner } from './execution-plane/build-runner.js';
 
 export function createApplication(options: any = {}): any {
   const config = loadConfig(options);
@@ -15,6 +17,8 @@ export function createApplication(options: any = {}): any {
   const workspaces = new WorkspaceManager({ store, config, jobs, git });
   const tasks = new TaskService({ store, config, jobs });
   const checkpoints = new CheckpointService({ store, config, jobs, git, tasks, workspaces });
+  const commands = new CommandRunner(store, config);
+  const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces });
   return {
     config,
     store,
@@ -23,6 +27,8 @@ export function createApplication(options: any = {}): any {
     workspaces,
     tasks,
     checkpoints,
+    commands,
+    runner,
     close: () => store.close()
   };
 }

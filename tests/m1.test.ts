@@ -421,3 +421,118 @@ test('M1 checkpoint: staged rename commits both paths and leaves workspace clean
     assert.ok(existsSync(join(workspace_path, 'src/renamed.js')));
   } finally { h.close(); }
 });
+
+test('M1-AT-008: runner completes multi-task job autonomously in dependency order', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    h.app.workspaces.create(job.id, 'TEST');
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-farewell.json'), {
+      actor: 'TEST', dependencies: [t1.id]
+    });
+
+    const result = h.app.runner.runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, [t1.id, t2.id]);
+    assert.equal(result.escalated, null);
+    assert.equal(result.job.status, 'TASK_COMMITTED');
+    assert.ok(h.app.tasks.allCommitted(job.id));
+    assert.equal(h.app.store.listCheckpoints(job.id).length, 3); // SEED + 2 tasks
+
+    const types = h.app.jobs.events(job.id).map((event) => event.type);
+    assert.ok(types.includes('ALL_TASKS_COMPLETED'));
+  } finally { h.close(); }
+});
+
+test('M1-AT-009: failing task rolls back, retries, then escalates to human intervention', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
+      actor: 'TEST', maxAttempts: 2
+    });
+
+    const result = h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(result.escalated, t1.id);
+    assert.equal(result.job.status, 'HUMAN_INTERVENTION_REQUIRED');
+    const task = h.app.tasks.get(job.id, t1.id);
+    assert.equal(task.status, 'ESCALATED');
+    assert.equal(task.attempt_count, 2);
+    // ワークスペースは SEED checkpoint へ復元済み(壊れたテストは残っていない)
+    assert.equal(h.app.git.statusPorcelain(workspace_path).length, 0);
+    assert.ok(!existsSync(join(workspace_path, 'tests/broken.test.js')));
+
+    const intervention = h.app.store.latestOpenIntervention(job.id);
+    assert.equal(intervention.reason, 'REPEATED_FAILURE');
+    assert.equal(intervention.task_id, t1.id);
+
+    const types = h.app.jobs.events(job.id).map((event) => event.type);
+    assert.ok(types.filter((type) => type === 'ROLLBACK_COMPLETED').length >= 2);
+  } finally { h.close(); }
+});
+
+test('M1-AT-010: paused job does not execute tasks', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    h.app.workspaces.create(job.id, 'TEST');
+    h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    h.app.jobs.pause(job.id, 'operator hold', 'TEST');
+
+    const result = h.app.runner.runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, []);
+    assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'PENDING');
+  } finally { h.close(); }
+});
+
+test('M1-AT-011: resolutions RESUME and CANCEL after escalation', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    h.app.workspaces.create(job.id, 'TEST');
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
+      actor: 'TEST', maxAttempts: 1
+    });
+    h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+
+    // RESUME: タスクは READY に戻り attempt リセット、Job は READY
+    let resolved = h.app.runner.resolve(job.id, { resolution: 'RESUME', note: 'try again', operator: 'TEST' });
+    assert.equal(resolved.status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, t1.id).attempt_count, 0);
+    assert.equal(h.app.store.latestOpenIntervention(job.id), null);
+
+    // 再実行 → 再びエスカレーション → CANCEL で Job 終了
+    h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    resolved = h.app.runner.resolve(job.id, { resolution: 'CANCEL', note: 'give up', operator: 'TEST' });
+    assert.equal(resolved.status, 'CANCELLED');
+    assert.equal(h.app.store.listInterventions(job.id).length, 2);
+    assert.ok(h.app.store.listInterventions(job.id).every((row) => row.resolution));
+  } finally { h.close(); }
+});
+
+test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen', () => {
+  const h = harness();
+  const job = h.app.jobs.create(h.request());
+  h.app.workspaces.create(job.id, 'TEST');
+  h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
+    actor: 'TEST', maxAttempts: 1
+  });
+  h.app.runner.runJob(job.id, 'TEST');
+  const root = h.root;
+  h.app.close();
+
+  const reopened = createApplication({ cwd: root, homeDir: '.data' });
+  try {
+    assert.equal(reopened.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    assert.equal(reopened.tasks.get(job.id, 'TASK-001').status, 'ESCALATED');
+    assert.equal(reopened.store.listCheckpoints(job.id).length, 1);
+    assert.equal(reopened.store.latestOpenIntervention(job.id).reason, 'REPEATED_FAILURE');
+  } finally {
+    reopened.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
