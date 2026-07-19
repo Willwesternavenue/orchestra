@@ -35,9 +35,15 @@ export class CommandRunner {
     }
 
     const argv = command.split(/\s+/);
+    // 親プロセスの test runner コンテキストを子コマンドへ継承させない
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('NODE_TEST')) delete env[key];
+    }
     const startedAt = Date.now();
     const result = spawnSync(argv[0], argv.slice(1), {
       cwd,
+      env,
       encoding: 'utf8',
       timeout: timeoutSeconds * 1000,
       killSignal: 'SIGKILL'
