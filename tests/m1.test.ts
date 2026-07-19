@@ -400,3 +400,24 @@ test('M1-AT-004: out-of-scope changes are rejected at commit', () => {
     assert.throws(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /outside allowed write scope/);
   } finally { h.close(); }
 });
+
+test('M1 checkpoint: staged rename commits both paths and leaves workspace clean', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    h.app.tasks.nextRunnable(job.id);
+    h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'VERIFYING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
+
+    // テンプレート由来の追跡ファイルを rename して staged R 行を作る
+    h.app.git.run(workspace_path, ['mv', 'src/index.js', 'src/renamed.js']);
+    const checkpoint = h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    assert.equal(h.app.git.statusPorcelain(workspace_path).length, 0);
+    assert.equal(h.app.git.revParse(workspace_path), checkpoint.commit_sha);
+    assert.ok(!existsSync(join(workspace_path, 'src/index.js')));
+    assert.ok(existsSync(join(workspace_path, 'src/renamed.js')));
+  } finally { h.close(); }
+});

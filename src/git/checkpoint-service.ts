@@ -7,11 +7,11 @@ import { matchesAny } from '../domain/glob.js';
 const DEFAULT_FORBIDDEN_GLOBS = ['.git/**', '.env*', 'orchestrator/**'];
 
 function porcelainPaths(lines: string[]): string[] {
-  // porcelain 形式: "XY path" または "XY old -> new"
-  return lines.map((line) => {
+  // porcelain 形式: "XY path" または "XY old -> new"(rename は両パスを返す)
+  return lines.flatMap((line) => {
     const body = line.slice(3);
     const arrow = body.indexOf(' -> ');
-    return arrow === -1 ? body : body.slice(arrow + 4);
+    return arrow === -1 ? [body] : [body.slice(0, arrow), body.slice(arrow + 4)];
   });
 }
 

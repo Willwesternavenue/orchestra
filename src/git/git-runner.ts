@@ -62,7 +62,10 @@ export class GitRunner {
   }
 
   add(cwd: string, paths: string[]): void {
-    this.run(cwd, ['add', '--', ...paths]);
+    // Use -A to handle all changes including deletions, renames, and additions
+    // -A with pathspecs can fail on deleted files, so we use it without pathspecs
+    // The caller (commitTask) has already validated all changes against scope
+    this.run(cwd, ['add', '-A']);
   }
 
   commit(cwd: string, message: string): void {
