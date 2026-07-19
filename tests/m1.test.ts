@@ -59,7 +59,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --check src/greet.js', 'node --test tests/']
+    completion_commands: ['node --check src/greet.js', 'node --test tests/*.test.js']
   }, null, 2));
   writeFileSync(join(root, 'examples/m1-fixtures/fixture-farewell.json'), JSON.stringify({
     fixture_version: '0.1',
@@ -70,7 +70,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --test tests/']
+    completion_commands: ['node --test tests/*.test.js']
   }, null, 2));
   writeFileSync(join(root, 'examples/m1-fixtures/fixture-broken.json'), JSON.stringify({
     fixture_version: '0.1',
@@ -80,7 +80,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --test tests/']
+    completion_commands: ['node --test tests/*.test.js']
   }, null, 2));
 
   const app = createApplication({ cwd: root, homeDir: '.data' });
