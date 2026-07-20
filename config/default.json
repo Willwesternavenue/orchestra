@@ -27,5 +27,8 @@
     "provider_currency": "USD",
     "usd_jpy_rate": 160.0,
     "rate_source": "config/default.json"
+  },
+  "git": {
+    "binary": "git"
   }
 }

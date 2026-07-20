@@ -1,0 +1,23 @@
+{
+  "fixture_version": "0.1",
+  "title": "Add greet module",
+  "files": [
+    {
+      "path": "src/greet.js",
+      "content": "export function greet(name) {\n  return `Hello, ${name}!`;\n}\n"
+    },
+    {
+      "path": "tests/greet.test.js",
+      "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { greet } from '../src/greet.js';\n\ntest('greet', () => {\n  assert.equal(greet('World'), 'Hello, World!');\n});\n"
+    }
+  ],
+  "allowed_write_globs": [
+    "src/**",
+    "tests/**"
+  ],
+  "forbidden_globs": [],
+  "completion_commands": [
+    "node --check src/greet.js",
+    "node --test tests/*.test.js"
+  ]
+}

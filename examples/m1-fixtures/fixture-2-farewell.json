@@ -1,0 +1,22 @@
+{
+  "fixture_version": "0.1",
+  "title": "Add farewell module",
+  "files": [
+    {
+      "path": "src/farewell.js",
+      "content": "export function farewell(name) {\n  return `Goodbye, ${name}.`;\n}\n"
+    },
+    {
+      "path": "tests/farewell.test.js",
+      "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { farewell } from '../src/farewell.js';\n\ntest('farewell', () => {\n  assert.equal(farewell('World'), 'Goodbye, World.');\n});\n"
+    }
+  ],
+  "allowed_write_globs": [
+    "src/**",
+    "tests/**"
+  ],
+  "forbidden_globs": [],
+  "completion_commands": [
+    "node --test tests/*.test.js"
+  ]
+}

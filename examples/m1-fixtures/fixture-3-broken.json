@@ -1,0 +1,18 @@
+{
+  "fixture_version": "0.1",
+  "title": "Broken change (intentional)",
+  "files": [
+    {
+      "path": "tests/broken.test.js",
+      "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\n\ntest('intentionally broken', () => {\n  assert.equal(1, 2);\n});\n"
+    }
+  ],
+  "allowed_write_globs": [
+    "src/**",
+    "tests/**"
+  ],
+  "forbidden_globs": [],
+  "completion_commands": [
+    "node --test tests/*.test.js"
+  ]
+}

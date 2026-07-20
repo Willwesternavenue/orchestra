@@ -13,7 +13,10 @@
     "test": "npm run clean && npm run build && node --test dist/tests/*.test.js",
     "cli": "npm run build --silent && node dist/src/cli.js",
     "m0:demo": "npm run build --silent && node dist/src/cli.js demo",
-    "m0:verify": "npm test && npm run m0:demo"
+    "m0:verify": "npm test && npm run m0:demo",
+    "m1:demo": "npm run build --silent && node dist/src/cli.js m1:demo",
+    "m1:verify": "npm test && npm run m1:demo",
+    "serve": "npm run build --silent && node dist/src/cli.js serve"
   },
   "bin": {
     "orchestrator": "./dist/src/cli.js"

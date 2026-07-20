@@ -52,6 +52,14 @@ function help(): void {
   process.stdout.write(`  job:resume <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:cancel <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:events <job-id>\n`);
+  process.stdout.write(`  workspace:create <job-id>\n`);
+  process.stdout.write(`  task:create <job-id> --fixture <path> [--max-attempts <n>] [--depends <id,id>]\n`);
+  process.stdout.write(`  task:list <job-id>\n`);
+  process.stdout.write(`  checkpoint:list <job-id>\n`);
+  process.stdout.write(`  job:run <job-id>\n`);
+  process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--note <text>]\n`);
+  process.stdout.write(`  serve [--port <n>]\n`);
+  process.stdout.write(`  m1:demo\n`);
   process.stdout.write(`  statuses\n`);
   process.stdout.write(`  demo\n`);
 }
@@ -65,6 +73,7 @@ async function main(): Promise<void> {
   }
 
   const app = createApplication({ cwd: process.cwd() });
+  let keepAlive = false;
   try {
     switch (command) {
       case 'init':
@@ -110,6 +119,79 @@ async function main(): Promise<void> {
       case 'job:events':
         output(app.jobs.events(required(positionals[0], 'job-id')));
         break;
+      case 'workspace:create':
+        output(app.workspaces.create(required(positionals[0], 'job-id')));
+        break;
+      case 'task:create': {
+        const fixture = flags.fixture;
+        if (typeof fixture !== 'string') throw new Error('--fixture <path> is required');
+        output(app.tasks.createFromFixture(required(positionals[0], 'job-id'), resolve(String(fixture)), {
+          maxAttempts: typeof flags['max-attempts'] === 'string' ? Number(flags['max-attempts']) : undefined,
+          dependencies: typeof flags.depends === 'string' ? String(flags.depends).split(',') : []
+        }));
+        break;
+      }
+      case 'task:list':
+        output(app.tasks.list(required(positionals[0], 'job-id')));
+        break;
+      case 'checkpoint:list':
+        output(app.store.listCheckpoints(required(positionals[0], 'job-id')));
+        break;
+      case 'job:run':
+        output(app.runner.runJob(required(positionals[0], 'job-id')));
+        break;
+      case 'job:resolve':
+        output(app.runner.resolve(required(positionals[0], 'job-id'), {
+          resolution: String(flags.resolution ?? ''),
+          checkpointId: stringFlag(flags.checkpoint),
+          note: stringFlag(flags.note)
+        }));
+        break;
+      case 'serve': {
+        const { startServer } = await import('./api/server.js');
+        const port = typeof flags.port === 'string' ? Number(flags.port) : 4600;
+        const server = await startServer(app, port);
+        keepAlive = true;
+        output({ status: 'listening', url: `http://127.0.0.1:${server.address().port}/admin` });
+        break;
+      }
+      case 'm1:demo': {
+        const { startServer } = await import('./api/server.js');
+        const requestPath = resolve(process.cwd(), 'examples/m1-build-request.json');
+        const job = app.jobs.createFromFile(requestPath, 'M1_DEMO');
+        const { workspace_path } = app.workspaces.create(job.id, 'M1_DEMO');
+        const t1 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-1-greet.json'), { actor: 'M1_DEMO' });
+        const t2 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-2-farewell.json'), {
+          actor: 'M1_DEMO', dependencies: [t1.id]
+        });
+        const t3 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-3-broken.json'), {
+          actor: 'M1_DEMO', dependencies: [t1.id, t2.id], maxAttempts: 2
+        });
+
+        const runResult = app.runner.runJob(job.id, 'M1_DEMO');
+
+        // 人間介入を HTTP API 経由で解決(管理画面と同じ経路)
+        const server = await startServer(app, 0);
+        const port = server.address().port;
+        const response = await fetch(`http://127.0.0.1:${port}/internal/orchestrator/jobs/${job.id}/resolutions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ resolution: 'CANCEL', note: 'M1 demo: cancel intentionally broken task' })
+        });
+        const resolved = await response.json();
+        server.close();
+
+        output({
+          job: resolved,
+          run_result: { completed: runResult.completed, escalated: runResult.escalated },
+          tasks: app.tasks.list(job.id),
+          checkpoints: app.store.listCheckpoints(job.id),
+          interventions: app.store.listInterventions(job.id),
+          event_types: app.jobs.events(job.id).map((event) => event.type),
+          git_log: app.git.logOneline(workspace_path)
+        });
+        break;
+      }
       case 'demo': {
         const requestPath = resolve(process.cwd(), 'examples/empty-build-request.json');
         let job = app.jobs.createFromFile(requestPath, 'M0_DEMO');
@@ -125,7 +207,7 @@ async function main(): Promise<void> {
         throw new Error(`Unknown command: ${command}`);
     }
   } finally {
-    app.close();
+    if (!keepAlive) app.close();
   }
 }
 

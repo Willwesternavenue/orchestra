@@ -1,0 +1,106 @@
+// @ts-nocheck
+import { spawnSync } from 'node:child_process';
+
+const CANDIDATE_BINARIES = ['git', '/opt/homebrew/bin/git', '/usr/local/bin/git'];
+let cachedBinary: string | null = null;
+
+function probe(binary: string): boolean {
+  try {
+    const result = spawnSync(binary, ['--version'], { encoding: 'utf8' });
+    return result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveGitBinary(config: any = {}): string {
+  if (cachedBinary) return cachedBinary;
+  const candidates = [process.env.ORCH_GIT_PATH, config?.git?.binary, ...CANDIDATE_BINARIES]
+    .filter((value, index, list) => value && list.indexOf(value) === index);
+  for (const candidate of candidates) {
+    if (probe(candidate)) {
+      cachedBinary = candidate;
+      return candidate;
+    }
+  }
+  throw new Error(
+    `No working git binary found (tried: ${candidates.join(', ')}). ` +
+    'Install git, agree to the Xcode license (sudo xcodebuild -license), or set ORCH_GIT_PATH.'
+  );
+}
+
+export class GitRunner {
+  binary: string;
+
+  constructor(config: any = {}) {
+    this.binary = resolveGitBinary(config);
+  }
+
+  run(cwd: string, args: string[], opts: any = {}): any {
+    const result = spawnSync(this.binary, args, { cwd, encoding: 'utf8' });
+    const outcome = {
+      stdout: result.stdout ?? '',
+      stderr: result.stderr ?? '',
+      code: result.status ?? -1
+    };
+    if (outcome.code !== 0 && !opts.allowFailure) {
+      throw new Error(`git ${args.join(' ')} failed (${outcome.code}): ${outcome.stderr.trim()}`);
+    }
+    return outcome;
+  }
+
+  version(): string {
+    return this.run(process.cwd(), ['--version']).stdout.trim();
+  }
+
+  init(cwd: string): void {
+    this.run(cwd, ['init', '-b', 'main']);
+  }
+
+  addAll(cwd: string): void {
+    this.run(cwd, ['add', '-A']);
+  }
+
+  add(cwd: string, paths: string[]): void {
+    // Use -A to handle all changes including deletions, renames, and additions
+    // -A with pathspecs can fail on deleted files, so we use it without pathspecs
+    // The caller (commitTask) has already validated all changes against scope
+    this.run(cwd, ['add', '-A']);
+  }
+
+  commit(cwd: string, message: string): void {
+    this.run(cwd, ['-c', 'user.name=orchestrator', '-c', 'user.email=orchestrator@local', 'commit', '-m', message]);
+  }
+
+  revParse(cwd: string, ref = 'HEAD'): string {
+    return this.run(cwd, ['rev-parse', ref]).stdout.trim();
+  }
+
+  statusPorcelain(cwd: string): string[] {
+    return this.run(cwd, ['status', '--porcelain']).stdout.split('\n').filter((line) => line.trim() !== '');
+  }
+
+  diffHead(cwd: string): string {
+    return this.run(cwd, ['diff', 'HEAD'], { allowFailure: true }).stdout;
+  }
+
+  resetHard(cwd: string, sha: string): void {
+    this.run(cwd, ['reset', '--hard', sha]);
+  }
+
+  clean(cwd: string): void {
+    this.run(cwd, ['clean', '-fd']);
+  }
+
+  tag(cwd: string, name: string): void {
+    this.run(cwd, ['tag', name]);
+  }
+
+  checkoutNewBranch(cwd: string, name: string): void {
+    this.run(cwd, ['checkout', '-b', name]);
+  }
+
+  logOneline(cwd: string): string {
+    return this.run(cwd, ['log', '--oneline']).stdout.trim();
+  }
+}
