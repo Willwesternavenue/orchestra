@@ -20,5 +20,8 @@
   },
   "bin": {
     "orchestrator": "./dist/src/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1"
   }
 }

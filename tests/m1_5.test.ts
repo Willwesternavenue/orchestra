@@ -1,11 +1,13 @@
 // @ts-nocheck
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApplication } from '../src/app.js';
 import { harness } from './m1.test.js';
+import { safeJobId, assertSafeRelativePath, assertInsideRoot, assertRegularEntry } from '../src/workspace/path-safety.js';
+import { OrchestratorError } from '../src/domain/errors.js';
 
 test('M1.5 store: workspaces, locks, command_runs, operations, rollback_runs CRUD', () => {
   const h = harness();
@@ -83,4 +85,29 @@ test('M1.5 store: task command_ids column and attempt budget update', () => {
     h.app.store.updateTaskAttemptBudget(job.id, 'TASK-001', 5);
     assert.equal(h.app.store.getTask(job.id, 'TASK-001').max_attempts, 5);
   } finally { h.close(); }
+});
+
+test('M1.5 path safety: safe job id, relative paths, root escape, entry types (M1-AT-002)', () => {
+  assert.equal(safeJobId('JOB-20260720-0001'), 'JOB-20260720-0001');
+  assert.equal(safeJobId('a/b:c'), 'abc');
+  assert.throws(() => safeJobId('///'), (e) => e instanceof OrchestratorError && e.code === 'WORKSPACE_PATH_ESCAPE');
+
+  assert.doesNotThrow(() => assertSafeRelativePath('src/a.js'));
+  assert.throws(() => assertSafeRelativePath('../etc/passwd'), /WORKSPACE_PATH_ESCAPE|escape/i);
+  assert.throws(() => assertSafeRelativePath('/abs/path'), (e) => e.code === 'WORKSPACE_PATH_ESCAPE');
+  assert.throws(() => assertSafeRelativePath('a\\b'), (e) => e.code === 'WORKSPACE_PATH_ESCAPE');
+
+  const root = mkdtempSync(join(tmpdir(), 'ps-'));
+  try {
+    mkdirSync(join(root, 'inside'));
+    writeFileSync(join(root, 'inside/f.txt'), 'x');
+    assert.equal(assertInsideRoot(join(root, 'inside/f.txt'), root), realpathSync(join(root, 'inside/f.txt')));
+    assert.throws(() => assertInsideRoot(join(root, '..', 'outside.txt'), root), (e) => e.code === 'WORKSPACE_PATH_ESCAPE');
+    // symlink が root 外を指す場合は拒否
+    symlinkSync('/etc', join(root, 'evil'));
+    assert.throws(() => assertInsideRoot(join(root, 'evil'), root), (e) => e.code === 'WORKSPACE_PATH_ESCAPE');
+    assert.throws(() => assertRegularEntry(join(root, 'evil')), (e) => e.code === 'TEMPLATE_SYMLINK_FORBIDDEN');
+    assert.doesNotThrow(() => assertRegularEntry(join(root, 'inside/f.txt')));
+    assert.doesNotThrow(() => assertRegularEntry(join(root, 'inside')));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
