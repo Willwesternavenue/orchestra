@@ -155,6 +155,43 @@ async function main(): Promise<void> {
         output({ status: 'listening', url: `http://127.0.0.1:${server.address().port}/admin` });
         break;
       }
+      case 'm1:demo': {
+        const { startServer } = await import('./api/server.js');
+        const requestPath = resolve(process.cwd(), 'examples/m1-build-request.json');
+        const job = app.jobs.createFromFile(requestPath, 'M1_DEMO');
+        const { workspace_path } = app.workspaces.create(job.id, 'M1_DEMO');
+        const t1 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-1-greet.json'), { actor: 'M1_DEMO' });
+        const t2 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-2-farewell.json'), {
+          actor: 'M1_DEMO', dependencies: [t1.id]
+        });
+        const t3 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-3-broken.json'), {
+          actor: 'M1_DEMO', dependencies: [t1.id, t2.id], maxAttempts: 2
+        });
+
+        const runResult = app.runner.runJob(job.id, 'M1_DEMO');
+
+        // 人間介入を HTTP API 経由で解決(管理画面と同じ経路)
+        const server = await startServer(app, 0);
+        const port = server.address().port;
+        const response = await fetch(`http://127.0.0.1:${port}/internal/orchestrator/jobs/${job.id}/resolutions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ resolution: 'CANCEL', note: 'M1 demo: cancel intentionally broken task' })
+        });
+        const resolved = await response.json();
+        server.close();
+
+        output({
+          job: resolved,
+          run_result: { completed: runResult.completed, escalated: runResult.escalated },
+          tasks: app.tasks.list(job.id),
+          checkpoints: app.store.listCheckpoints(job.id),
+          interventions: app.store.listInterventions(job.id),
+          event_types: app.jobs.events(job.id).map((event) => event.type),
+          git_log: app.git.logOneline(workspace_path)
+        });
+        break;
+      }
       case 'demo': {
         const requestPath = resolve(process.cwd(), 'examples/empty-build-request.json');
         let job = app.jobs.createFromFile(requestPath, 'M0_DEMO');
