@@ -568,6 +568,18 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
     const events = await eventsResponse.json();
     assert.ok(events.some((event) => event.type === 'JOB_PAUSED'));
 
+    // 不正な JSON body はクライアントエラー(4xx)として扱われ 5xx にならない
+    const badBody = await fetch(`${base}/jobs/${job.id}/pause`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json'
+    });
+    assert.equal(badBody.status, 400);
+    // 状態不整合(未介入 Job への resolutions)もクライアントエラー
+    const badState = await fetch(`${base}/jobs/${job.id}/resolutions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ resolution: 'RESUME' })
+    });
+    assert.equal(badState.status, 400);
+
     const missing = await fetch(`${base}/jobs/JOB-NOPE`);
     assert.equal(missing.status, 404);
   } finally {

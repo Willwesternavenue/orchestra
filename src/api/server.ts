@@ -70,8 +70,18 @@ export function createOrchestratorServer(app: any): any {
 
       return sendJson(res, 405, { error: `Method not allowed: ${req.method} ${path}` });
     } catch (error) {
-      const status = /not found/i.test(error.message) ? 404 : 400;
-      sendJson(res, status, { error: error.message, code: error.code ?? 'ORCHESTRATOR_ERROR' });
+      const message = error.message ?? 'Internal error';
+      // 既知のクライアント/検証エラーだけを 4xx とし、想定外は 500 にフォールバックする
+      let status = 500;
+      if (/not found/i.test(message)) {
+        status = 404;
+      } else if (
+        error.code === 'BUILD_REQUEST_INVALID' ||
+        /invalid|must be|cannot be|already exists|not paused|not awaiting|no changes|outside allowed|unknown (resolution|target)|is required|not a valid/i.test(message)
+      ) {
+        status = 400;
+      }
+      sendJson(res, status, { error: message, code: error.code ?? 'ORCHESTRATOR_ERROR' });
     }
   });
 }
