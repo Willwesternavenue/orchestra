@@ -110,6 +110,105 @@ const MIGRATIONS = [
 
       CREATE INDEX IF NOT EXISTS idx_interventions_job ON human_interventions(job_id, created_at);
     `
+  },
+  {
+    version: 3,
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id) ON DELETE CASCADE,
+        status TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        repository_path TEXT NOT NULL,
+        template_id TEXT NOT NULL,
+        template_version TEXT NOT NULL,
+        template_sha256 TEXT NOT NULL,
+        branch_name TEXT NOT NULL,
+        baseline_commit_sha TEXT NOT NULL,
+        current_commit_sha TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workspace_locks (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT,
+        owner_process_id INTEGER NOT NULL,
+        owner_instance_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        acquired_at TEXT NOT NULL,
+        heartbeat_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS command_runs (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        workspace_id TEXT,
+        command_id TEXT NOT NULL,
+        executable_path TEXT,
+        args_json TEXT NOT NULL,
+        cwd TEXT,
+        pid INTEGER,
+        status TEXT NOT NULL,
+        exit_code INTEGER,
+        signal TEXT,
+        timed_out INTEGER NOT NULL DEFAULT 0,
+        cancelled INTEGER NOT NULL DEFAULT 0,
+        stdout_path TEXT,
+        stderr_path TEXT,
+        stdout_bytes INTEGER,
+        stderr_bytes INTEGER,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        duration_ms INTEGER,
+        error_code TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_command_runs_job ON command_runs(job_id, started_at);
+
+      CREATE TABLE IF NOT EXISTS operations (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        workspace_id TEXT,
+        type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        current_step TEXT,
+        request_json TEXT NOT NULL,
+        result_json TEXT,
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT,
+        error_code TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_operations_status ON operations(status);
+
+      CREATE TABLE IF NOT EXISTS rollback_runs (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        workspace_id TEXT,
+        checkpoint_id TEXT NOT NULL,
+        source_commit_sha TEXT,
+        target_commit_sha TEXT NOT NULL,
+        status TEXT NOT NULL,
+        removed_untracked_json TEXT NOT NULL DEFAULT '[]',
+        evidence_path TEXT,
+        started_at TEXT NOT NULL,
+        completed_at TEXT,
+        error_code TEXT
+      );
+
+      ALTER TABLE checkpoints ADD COLUMN workspace_id TEXT;
+      ALTER TABLE checkpoints ADD COLUMN branch_name TEXT;
+      ALTER TABLE checkpoints ADD COLUMN git_tree_sha TEXT;
+      ALTER TABLE checkpoints ADD COLUMN type TEXT;
+      ALTER TABLE checkpoints ADD COLUMN status TEXT NOT NULL DEFAULT 'VALID';
+      ALTER TABLE checkpoints ADD COLUMN database_schema_version TEXT;
+      ALTER TABLE checkpoints ADD COLUMN smoke_command_ids_json TEXT NOT NULL DEFAULT '[]';
+      UPDATE checkpoints SET type = CASE WHEN gate_status = 'SEED' THEN 'TEMPLATE_BASELINE' ELSE 'TASK_GREEN' END;
+
+      ALTER TABLE tasks ADD COLUMN command_ids_json TEXT NOT NULL DEFAULT '[]';
+    `
   }
 ];
 

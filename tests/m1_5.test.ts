@@ -1,0 +1,86 @@
+// @ts-nocheck
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createApplication } from '../src/app.js';
+import { harness } from './m1.test.js';
+
+test('M1.5 store: workspaces, locks, command_runs, operations, rollback_runs CRUD', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const now = new Date().toISOString();
+
+    h.app.store.insertWorkspace({
+      id: 'WS-1', job_id: job.id, status: 'PREPARING',
+      workspace_root: '/tmp/ws', repository_path: '/tmp/ws/repo',
+      template_id: 'm1-fixture-sample', template_version: '1.0.0', template_sha256: 'x',
+      branch_name: `build/${job.id}`, baseline_commit_sha: 'a', current_commit_sha: 'a',
+      created_at: now, updated_at: now
+    }, { job_id: job.id, type: 'WORKSPACE_PREPARATION_STARTED', actor: 'TEST', timestamp: now, metadata: {} });
+    assert.equal(h.app.store.getWorkspaceByJob(job.id).status, 'PREPARING');
+    h.app.store.updateWorkspace({ id: 'WS-1', status: 'READY', current_commit_sha: 'b', updated_at: now });
+    assert.equal(h.app.store.getWorkspaceByJob(job.id).status, 'READY');
+
+    h.app.store.insertLockRow({
+      id: 'LOCK-1', job_id: job.id, workspace_id: 'WS-1',
+      owner_process_id: process.pid, owner_instance_id: 'INST-1', operation: 'WORKSPACE_PREPARE',
+      acquired_at: now, heartbeat_at: now, expires_at: now
+    });
+    assert.equal(h.app.store.getLockByJob(job.id).id, 'LOCK-1');
+    h.app.store.deleteLock('LOCK-1');
+    assert.equal(h.app.store.getLockByJob(job.id), null);
+
+    h.app.store.insertCommandRun({
+      id: 'CMD-1', job_id: job.id, workspace_id: 'WS-1', command_id: 'verify_tests',
+      executable_path: '/usr/bin/node', args_json: JSON.stringify(['--test']), cwd: '/tmp/ws/repo',
+      status: 'RUNNING', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
+      stdout_path: '/tmp/o.log', stderr_path: '/tmp/e.log', stdout_bytes: 0, stderr_bytes: 0,
+      started_at: now, ended_at: null, duration_ms: null, error_code: null
+    });
+    assert.equal(h.app.store.countRunningCommands(job.id), 1);
+    h.app.store.updateCommandRun({ id: 'CMD-1', status: 'SUCCEEDED', exit_code: 0, signal: null, timed_out: 0, cancelled: 0, stdout_bytes: 10, stderr_bytes: 0, ended_at: now, duration_ms: 42, error_code: null });
+    assert.equal(h.app.store.getCommandRun('CMD-1').status, 'SUCCEEDED');
+    assert.equal(h.app.store.countRunningCommands(job.id), 0);
+
+    h.app.store.insertOperation({ id: 'OP-1', job_id: job.id, workspace_id: 'WS-1', type: 'WORKSPACE_PREPARE', status: 'STARTED', current_step: 'init', request_json: '{}', result_json: null, started_at: now, updated_at: now, completed_at: null, error_code: null });
+    assert.equal(h.app.store.listOpenOperations().length, 1);
+    h.app.store.updateOperation({ id: 'OP-1', status: 'COMPLETED', current_step: 'done', result_json: '{}', updated_at: now, completed_at: now, error_code: null });
+    assert.equal(h.app.store.listOpenOperations().length, 0);
+
+    h.app.store.insertRollbackRun({ id: 'RB-1', job_id: job.id, workspace_id: 'WS-1', checkpoint_id: 'CP-0001', source_commit_sha: 'b', target_commit_sha: 'a', status: 'STARTED', removed_untracked_json: '[]', evidence_path: 'x', started_at: now, completed_at: null, error_code: null });
+    h.app.store.updateRollbackRun({ id: 'RB-1', status: 'COMPLETED', removed_untracked_json: '["a.txt"]', completed_at: now, error_code: null });
+    assert.equal(h.app.store.listRollbackRuns(job.id)[0].status, 'COMPLETED');
+
+    // checkpoint 新列
+    h.app.store.insertCheckpoint({
+      job_id: job.id, checkpoint_id: 'CP-0001', task_id: null, commit_sha: 'a',
+      gate_status: 'SEED', workspace_id: 'WS-1', branch_name: `build/${job.id}`,
+      git_tree_sha: 't', type: 'TEMPLATE_BASELINE', status: 'VALID',
+      database_schema_version: 'm1-fake-db-v1', smoke_command_ids: ['verify_tests'], created_at: now
+    }, { job_id: job.id, type: 'CHECKPOINT_CREATED', actor: 'TEST', timestamp: now, metadata: {} });
+    const cp = h.app.store.getCheckpoint(job.id, 'CP-0001');
+    assert.equal(cp.type, 'TEMPLATE_BASELINE');
+    assert.deepEqual(cp.smoke_command_ids, ['verify_tests']);
+  } finally { h.close(); }
+});
+
+test('M1.5 store: task command_ids column and attempt budget update', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const now = new Date().toISOString();
+    h.app.store.insertTask({
+      job_id: job.id, id: 'TASK-001', type: 'FEATURE', title: 't', status: 'PENDING',
+      dependencies: [], allowed_write_globs: ['src/**'], forbidden_globs: [],
+      completion_commands: [], command_ids: ['verify_tests'],
+      fixture_path: null, max_attempts: 2, attempt_count: 0, cost_budget: null, actual_cost: 0,
+      checkpoint_id: null, created_at: now, updated_at: now
+    }, { job_id: job.id, task_id: 'TASK-001', type: 'TASK_CREATED', actor: 'TEST', timestamp: now, metadata: {} });
+    assert.deepEqual(h.app.store.getTask(job.id, 'TASK-001').command_ids, ['verify_tests']);
+    h.app.store.updateTaskAttemptBudget(job.id, 'TASK-001', 5);
+    assert.equal(h.app.store.getTask(job.id, 'TASK-001').max_attempts, 5);
+  } finally { h.close(); }
+});
