@@ -73,6 +73,7 @@ async function main(): Promise<void> {
   }
 
   const app = createApplication({ cwd: process.cwd() });
+  let keepAlive = false;
   try {
     switch (command) {
       case 'init':
@@ -146,6 +147,14 @@ async function main(): Promise<void> {
           note: stringFlag(flags.note)
         }));
         break;
+      case 'serve': {
+        const { startServer } = await import('./api/server.js');
+        const port = typeof flags.port === 'string' ? Number(flags.port) : 4600;
+        const server = await startServer(app, port);
+        keepAlive = true;
+        output({ status: 'listening', url: `http://127.0.0.1:${server.address().port}/admin` });
+        break;
+      }
       case 'demo': {
         const requestPath = resolve(process.cwd(), 'examples/empty-build-request.json');
         let job = app.jobs.createFromFile(requestPath, 'M0_DEMO');
@@ -161,7 +170,7 @@ async function main(): Promise<void> {
         throw new Error(`Unknown command: ${command}`);
     }
   } finally {
-    app.close();
+    if (!keepAlive) app.close();
   }
 }
 

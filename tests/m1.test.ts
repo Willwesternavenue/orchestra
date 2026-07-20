@@ -536,3 +536,42 @@ test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen',
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () => {
+  const { startServer } = await import('../src/api/server.js');
+  const h = harness();
+  let server = null;
+  try {
+    const job = h.app.jobs.create(h.request());
+    server = await startServer(h.app, 0);
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}/internal/orchestrator`;
+
+    const listResponse = await fetch(`${base}/jobs`);
+    assert.equal(listResponse.status, 200);
+    const jobsList = await listResponse.json();
+    assert.equal(jobsList.length, 1);
+    assert.equal(jobsList[0].id, job.id);
+
+    const pauseResponse = await fetch(`${base}/jobs/${job.id}/pause`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'api pause' })
+    });
+    assert.equal(pauseResponse.status, 200);
+    assert.equal((await pauseResponse.json()).status, 'PAUSED');
+
+    const resumeResponse = await fetch(`${base}/jobs/${job.id}/resume`, { method: 'POST', body: '{}' });
+    assert.equal((await resumeResponse.json()).status, 'JOB_CREATED');
+
+    const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`);
+    const events = await eventsResponse.json();
+    assert.ok(events.some((event) => event.type === 'JOB_PAUSED'));
+
+    const missing = await fetch(`${base}/jobs/JOB-NOPE`);
+    assert.equal(missing.status, 404);
+  } finally {
+    if (server) server.close();
+    h.close();
+  }
+});
