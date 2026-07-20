@@ -2,9 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { matchesAny } from '../domain/glob.js';
-
-const DEFAULT_FORBIDDEN_GLOBS = ['.git/**', '.env*', 'orchestrator/**'];
+import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 
 function porcelainPaths(lines: string[]): string[] {
   // porcelain 形式: "XY path" または "XY old -> new"(rename は両パスを返す)

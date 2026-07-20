@@ -4,9 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assertTaskTransition } from '../domain/task.js';
 import { TASK_STATUS_EVENT_TYPES } from '../events/event-types.js';
-import { matchesAny } from '../domain/glob.js';
-
-const DEFAULT_FORBIDDEN_GLOBS = ['.git/**', '.env*', 'orchestrator/**'];
+import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 
 function readFixture(fixturePath: string): any {
   const resolved = resolve(fixturePath);
@@ -117,6 +115,26 @@ export class TaskService {
       job_id: jobId, id: taskId, status: task.status,
       attempt_count: 0, checkpoint_id: task.checkpoint_id,
       updated_at: new Date().toISOString()
+    });
+  }
+
+  // オペレーター主導のリセット: ROLLBACK_AND_RESUME でロールバック対象より新しい
+  // checkpoint を持つタスクをコード上不整合(COMMITTED のままだがワークスペースからは
+  // 消えている)にしないため、状態遷移表を経由せず直接 PENDING に戻す。
+  reopen(jobId: string, taskId: string, actor = 'RUNNER', metadata: any = {}): any {
+    const task = this.get(jobId, taskId);
+    const now = new Date().toISOString();
+    return this.store.updateTask({
+      job_id: jobId, id: taskId, status: 'PENDING',
+      attempt_count: 0, checkpoint_id: null, updated_at: now
+    }, {
+      id: `EVT-${randomUUID()}`,
+      job_id: jobId,
+      task_id: taskId,
+      type: 'TASK_READY',
+      actor,
+      timestamp: now,
+      metadata: { from_status: task.status, to_status: 'PENDING', reopened_from: task.status, ...metadata }
     });
   }
 

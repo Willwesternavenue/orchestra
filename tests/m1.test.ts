@@ -537,6 +537,47 @@ test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen',
   }
 });
 
+test('M1 security: nested .env path is rejected by applyFixture even with permissive globs', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    writeFileSync(join(h.root, 'examples/m1-fixtures/fixture-nested-env.json'), JSON.stringify({
+      fixture_version: '0.1', title: 'nested env',
+      files: [{ path: 'config/.env', content: 'SECRET=x' }],
+      allowed_write_globs: ['**'], forbidden_globs: [],
+      completion_commands: ['node --version']
+    }));
+    const t = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-nested-env.json'), { actor: 'TEST' });
+    assert.throws(() => h.app.tasks.applyFixture(job.id, t.id, workspace_path, 'TEST'), /outside allowed write scope/);
+  } finally { h.close(); }
+});
+
+test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), { actor: 'TEST', dependencies: [t1.id], maxAttempts: 1 });
+    h.app.runner.runJob(job.id, 'TEST');
+    // t1 committed at CP-0002, t2 escalated -> HIR
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');
+    assert.ok(existsSync(join(workspace_path, 'src/greet.js')));
+    // roll back to SEED (CP-0001), older than t1's CP-0002
+    h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'reset to seed', operator: 'TEST' });
+    // t1 must be reopened (its code was reset away), t2 readied, job READY
+    assert.equal(h.app.jobs.get(job.id).status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'PENDING');
+    assert.equal(h.app.tasks.get(job.id, t1.id).checkpoint_id, null);
+    assert.ok(!existsSync(join(workspace_path, 'src/greet.js')));
+    // and the runner can now re-run t1 from scratch
+    const runnable = h.app.tasks.nextRunnable(job.id);
+    assert.equal(runnable.id, t1.id);
+  } finally { h.close(); }
+});
+
 test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () => {
   const { startServer } = await import('../src/api/server.js');
   const h = harness();

@@ -140,8 +140,23 @@ export class BuildRunner {
       this.store.updateJobGitInfo({
         id: jobId, branch_name: job.branch_name, current_commit: checkpoint.commit_sha, updated_at: now
       });
-      this.tasks.setStatus(jobId, intervention.task_id, 'READY', { actor: operator, metadata: { resolution } });
-      this.tasks.resetAttempts(jobId, intervention.task_id);
+
+      // ロールバック対象より新しい checkpoint を持つタスクは、コードがワークスペースから
+      // 消えたのに COMMITTED のまま残ってしまう。nextRunnable/allCommitted が二度と
+      // 拾わなくなるため(サイレントな作業消失)、PENDING に巻き戻して再実行対象にする。
+      // intervention 対象タスク自身は ESCALATED→READY が合法な遷移だが、その依存先が
+      // 上記でロールバックされていた場合は直接 READY にすると依存順序を破るため、
+      // 同じく reopen() で PENDING に落とし、nextRunnable の依存判定に委ねる
+      // (checkpoint_id が一致していても二重処理にならないよう Set で重複排除する)。
+      const toReopen = new Set<string>();
+      for (const task of this.tasks.list(jobId)) {
+        if (task.checkpoint_id && task.checkpoint_id > checkpointId) toReopen.add(task.id);
+      }
+      toReopen.add(intervention.task_id);
+
+      for (const taskId of toReopen) {
+        this.tasks.reopen(jobId, taskId, operator, { reason: 'rollback_and_resume', checkpoint_id: checkpointId });
+      }
       this.jobs.transition(jobId, 'READY', { actor: operator, reason: note ?? 'resolution: ROLLBACK_AND_RESUME' });
     } else if (resolution === 'CANCEL') {
       this.jobs.cancel(jobId, note ?? 'resolution: CANCEL', operator);
