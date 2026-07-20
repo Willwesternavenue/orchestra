@@ -52,6 +52,14 @@ function help(): void {
   process.stdout.write(`  job:resume <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:cancel <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:events <job-id>\n`);
+  process.stdout.write(`  workspace:create <job-id>\n`);
+  process.stdout.write(`  task:create <job-id> --fixture <path> [--max-attempts <n>] [--depends <id,id>]\n`);
+  process.stdout.write(`  task:list <job-id>\n`);
+  process.stdout.write(`  checkpoint:list <job-id>\n`);
+  process.stdout.write(`  job:run <job-id>\n`);
+  process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--note <text>]\n`);
+  process.stdout.write(`  serve [--port <n>]\n`);
+  process.stdout.write(`  m1:demo\n`);
   process.stdout.write(`  statuses\n`);
   process.stdout.write(`  demo\n`);
 }
@@ -109,6 +117,34 @@ async function main(): Promise<void> {
         break;
       case 'job:events':
         output(app.jobs.events(required(positionals[0], 'job-id')));
+        break;
+      case 'workspace:create':
+        output(app.workspaces.create(required(positionals[0], 'job-id')));
+        break;
+      case 'task:create': {
+        const fixture = flags.fixture;
+        if (typeof fixture !== 'string') throw new Error('--fixture <path> is required');
+        output(app.tasks.createFromFixture(required(positionals[0], 'job-id'), resolve(String(fixture)), {
+          maxAttempts: typeof flags['max-attempts'] === 'string' ? Number(flags['max-attempts']) : undefined,
+          dependencies: typeof flags.depends === 'string' ? String(flags.depends).split(',') : []
+        }));
+        break;
+      }
+      case 'task:list':
+        output(app.tasks.list(required(positionals[0], 'job-id')));
+        break;
+      case 'checkpoint:list':
+        output(app.store.listCheckpoints(required(positionals[0], 'job-id')));
+        break;
+      case 'job:run':
+        output(app.runner.runJob(required(positionals[0], 'job-id')));
+        break;
+      case 'job:resolve':
+        output(app.runner.resolve(required(positionals[0], 'job-id'), {
+          resolution: String(flags.resolution ?? ''),
+          checkpointId: stringFlag(flags.checkpoint),
+          note: stringFlag(flags.note)
+        }));
         break;
       case 'demo': {
         const requestPath = resolve(process.cwd(), 'examples/empty-build-request.json');
