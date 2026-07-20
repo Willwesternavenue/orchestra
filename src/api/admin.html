@@ -49,7 +49,7 @@ let latestCheckpoints = [];
 
 function el(id) { return document.getElementById(id); }
 function esc(value) {
-  return String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return String(value ?? '').replace(/[&<>"'`]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
 }
 async function api(path, options) {
   const response = await fetch(BASE + path, options);
@@ -72,20 +72,40 @@ async function post(path, payload) {
 }
 function actionButtons(job) {
   const actions = [];
+  const jobId = esc(job.id);
   const terminal = ['INPUT_REJECTED', 'PLAN_REJECTED', 'COMPLETED', 'COST_LIMIT_REACHED', 'CANCELLED', 'FAILED_SAFE'];
   if (job.status === 'HUMAN_INTERVENTION_REQUIRED') {
-    actions.push(`<button onclick="post('/jobs/${job.id}/resolutions', {resolution:'RESUME', note:'admin resume'})">RESUME</button>`);
-    const options = latestCheckpoints.map((cp) => `<option value="${cp.checkpoint_id}">${cp.checkpoint_id} (${cp.gate_status})</option>`).join('');
+    actions.push(`<button data-action="res-resume" data-job-id="${jobId}">RESUME</button>`);
+    const options = latestCheckpoints.map((cp) => `<option value="${esc(cp.checkpoint_id)}">${esc(cp.checkpoint_id)} (${esc(cp.gate_status)})</option>`).join('');
     actions.push(`<select id="cp-select">${options}</select>
-      <button onclick="post('/jobs/${job.id}/resolutions', {resolution:'ROLLBACK_AND_RESUME', checkpoint_id: el('cp-select').value, note:'admin rollback'})">ROLLBACK &amp; RESUME</button>`);
-    actions.push(`<button onclick="post('/jobs/${job.id}/resolutions', {resolution:'CANCEL', note:'admin cancel'})">CANCEL TASK &amp; JOB</button>`);
+      <button data-action="res-rollback" data-job-id="${jobId}">ROLLBACK &amp; RESUME</button>`);
+    actions.push(`<button data-action="res-cancel" data-job-id="${jobId}">CANCEL TASK &amp; JOB</button>`);
   } else if (job.status === 'PAUSED' || job.status === 'CLOCK_STOPPED') {
-    actions.push(`<button onclick="post('/jobs/${job.id}/resume', {reason:'admin resume'})">RESUME</button>`);
+    actions.push(`<button data-action="resume" data-job-id="${jobId}">RESUME</button>`);
   } else if (!terminal.includes(job.status)) {
-    actions.push(`<button onclick="post('/jobs/${job.id}/pause', {reason:'admin pause'})">PAUSE</button>`);
-    actions.push(`<button onclick="post('/jobs/${job.id}/cancel', {reason:'admin cancel'})">CANCEL</button>`);
+    actions.push(`<button data-action="pause" data-job-id="${jobId}">PAUSE</button>`);
+    actions.push(`<button data-action="cancel" data-job-id="${jobId}">CANCEL</button>`);
   }
   return actions.join(' ');
+}
+function handleActionClick(event) {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const jobId = button.dataset.jobId;
+  const action = button.dataset.action;
+  if (action === 'res-resume') {
+    post(`/jobs/${jobId}/resolutions`, { resolution: 'RESUME', note: 'admin resume' });
+  } else if (action === 'res-rollback') {
+    post(`/jobs/${jobId}/resolutions`, { resolution: 'ROLLBACK_AND_RESUME', checkpoint_id: el('cp-select').value, note: 'admin rollback' });
+  } else if (action === 'res-cancel') {
+    post(`/jobs/${jobId}/resolutions`, { resolution: 'CANCEL', note: 'admin cancel' });
+  } else if (action === 'resume') {
+    post(`/jobs/${jobId}/resume`, { reason: 'admin resume' });
+  } else if (action === 'pause') {
+    post(`/jobs/${jobId}/pause`, { reason: 'admin pause' });
+  } else if (action === 'cancel') {
+    post(`/jobs/${jobId}/cancel`, { reason: 'admin cancel' });
+  }
 }
 async function refresh() {
   try {
@@ -97,7 +117,7 @@ async function refresh() {
     });
     el('jobs').innerHTML = jobs.map((job) => `
       <tr class="job-row ${job.status === 'HUMAN_INTERVENTION_REQUIRED' ? 'hir' : ''} ${job.id === selectedJobId ? 'selected' : ''}"
-          onclick="selectJob('${job.id}')">
+          data-job-id="${esc(job.id)}">
         <td>${esc(job.id)}</td><td>${esc(job.project_name)}</td>
         <td class="status">${esc(job.status)}</td><td>${esc(job.cost_mode)}</td>
         <td class="status">${esc((job.current_commit || '').slice(0, 8))}</td>
@@ -138,6 +158,12 @@ async function refreshDetail() {
     <td>${esc(event.task_id ?? '')}</td><td>${esc(event.actor)}</td>
     <td class="muted">${esc(JSON.stringify(event.metadata))}</td></tr>`).join('');
 }
+el('jobs').addEventListener('click', (event) => {
+  const row = event.target.closest('tr[data-job-id]');
+  if (!row) return;
+  selectJob(row.dataset.jobId);
+});
+el('actions').addEventListener('click', handleActionClick);
 refresh();
 setInterval(refresh, 2000);
 </script>
