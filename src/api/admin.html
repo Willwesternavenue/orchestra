@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orchestrator Admin</title>
+<style>
+  :root { color-scheme: light dark; font-family: -apple-system, "Hiragino Sans", sans-serif; }
+  body { margin: 0; padding: 16px; background: Canvas; color: CanvasText; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  h2 { font-size: 14px; margin: 16px 0 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); padding: 4px 8px; text-align: left; vertical-align: top; }
+  tr.hir { background: color-mix(in srgb, red 18%, Canvas); font-weight: 600; }
+  tr.selected { outline: 2px solid color-mix(in srgb, CanvasText 50%, transparent); }
+  tr.job-row { cursor: pointer; }
+  .status { font-family: ui-monospace, monospace; }
+  button { font-size: 12px; margin-right: 6px; padding: 4px 10px; cursor: pointer; }
+  #detail { margin-top: 20px; }
+  #message { color: color-mix(in srgb, red 70%, CanvasText); font-size: 12px; min-height: 16px; }
+  .muted { opacity: 0.65; }
+  #events td { font-size: 11px; }
+</style>
+</head>
+<body>
+<h1>Autonomous Development Orchestrator — Admin</h1>
+<div id="message"></div>
+<h2>Jobs(HUMAN_INTERVENTION_REQUIRED を優先表示)</h2>
+<table>
+  <thead><tr><th>Job</th><th>Project</th><th>Status</th><th>Cost Mode</th><th>Commit</th><th>Updated</th></tr></thead>
+  <tbody id="jobs"></tbody>
+</table>
+<div id="detail" hidden>
+  <h2 id="detail-title"></h2>
+  <div id="actions"></div>
+  <h2>Tasks</h2>
+  <table><thead><tr><th>Task</th><th>Title</th><th>Status</th><th>Attempts</th><th>Checkpoint</th></tr></thead><tbody id="tasks"></tbody></table>
+  <h2>Checkpoints</h2>
+  <table><thead><tr><th>ID</th><th>Task</th><th>Gate</th><th>Commit</th><th>Created</th></tr></thead><tbody id="checkpoints"></tbody></table>
+  <h2>Interventions</h2>
+  <table><thead><tr><th>Reason</th><th>Task</th><th>Note</th><th>Resolution</th><th>Resolved</th></tr></thead><tbody id="interventions"></tbody></table>
+  <h2>Events(直近30件)</h2>
+  <table id="events-table"><thead><tr><th>Time</th><th>Type</th><th>Task</th><th>Actor</th><th>Detail</th></tr></thead><tbody id="events"></tbody></table>
+</div>
+<script>
+const BASE = '/internal/orchestrator';
+let selectedJobId = null;
+let latestCheckpoints = [];
+
+function el(id) { return document.getElementById(id); }
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+async function api(path, options) {
+  const response = await fetch(BASE + path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || response.statusText);
+  return body;
+}
+async function post(path, payload) {
+  el('message').textContent = '';
+  try {
+    await api(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    await refresh();
+  } catch (error) {
+    el('message').textContent = error.message;
+  }
+}
+function actionButtons(job) {
+  const actions = [];
+  const terminal = ['INPUT_REJECTED', 'PLAN_REJECTED', 'COMPLETED', 'COST_LIMIT_REACHED', 'CANCELLED', 'FAILED_SAFE'];
+  if (job.status === 'HUMAN_INTERVENTION_REQUIRED') {
+    actions.push(`<button onclick="post('/jobs/${job.id}/resolutions', {resolution:'RESUME', note:'admin resume'})">RESUME</button>`);
+    const options = latestCheckpoints.map((cp) => `<option value="${cp.checkpoint_id}">${cp.checkpoint_id} (${cp.gate_status})</option>`).join('');
+    actions.push(`<select id="cp-select">${options}</select>
+      <button onclick="post('/jobs/${job.id}/resolutions', {resolution:'ROLLBACK_AND_RESUME', checkpoint_id: el('cp-select').value, note:'admin rollback'})">ROLLBACK &amp; RESUME</button>`);
+    actions.push(`<button onclick="post('/jobs/${job.id}/resolutions', {resolution:'CANCEL', note:'admin cancel'})">CANCEL TASK &amp; JOB</button>`);
+  } else if (job.status === 'PAUSED' || job.status === 'CLOCK_STOPPED') {
+    actions.push(`<button onclick="post('/jobs/${job.id}/resume', {reason:'admin resume'})">RESUME</button>`);
+  } else if (!terminal.includes(job.status)) {
+    actions.push(`<button onclick="post('/jobs/${job.id}/pause', {reason:'admin pause'})">PAUSE</button>`);
+    actions.push(`<button onclick="post('/jobs/${job.id}/cancel', {reason:'admin cancel'})">CANCEL</button>`);
+  }
+  return actions.join(' ');
+}
+async function refresh() {
+  try {
+    const jobs = await api('/jobs');
+    jobs.sort((a, b) => {
+      const aHir = a.status === 'HUMAN_INTERVENTION_REQUIRED' ? 0 : 1;
+      const bHir = b.status === 'HUMAN_INTERVENTION_REQUIRED' ? 0 : 1;
+      return aHir - bHir || (a.created_at < b.created_at ? 1 : -1);
+    });
+    el('jobs').innerHTML = jobs.map((job) => `
+      <tr class="job-row ${job.status === 'HUMAN_INTERVENTION_REQUIRED' ? 'hir' : ''} ${job.id === selectedJobId ? 'selected' : ''}"
+          onclick="selectJob('${job.id}')">
+        <td>${esc(job.id)}</td><td>${esc(job.project_name)}</td>
+        <td class="status">${esc(job.status)}</td><td>${esc(job.cost_mode)}</td>
+        <td class="status">${esc((job.current_commit || '').slice(0, 8))}</td>
+        <td class="muted">${esc(job.updated_at)}</td>
+      </tr>`).join('');
+    if (selectedJobId) await refreshDetail();
+  } catch (error) {
+    el('message').textContent = error.message;
+  }
+}
+async function selectJob(jobId) {
+  selectedJobId = jobId;
+  await refresh();
+}
+async function refreshDetail() {
+  const [job, tasks, checkpoints, interventions, events] = await Promise.all([
+    api(`/jobs/${selectedJobId}`),
+    api(`/jobs/${selectedJobId}/tasks`),
+    api(`/jobs/${selectedJobId}/checkpoints`),
+    api(`/jobs/${selectedJobId}/interventions`),
+    api(`/jobs/${selectedJobId}/events`)
+  ]);
+  latestCheckpoints = checkpoints;
+  el('detail').hidden = false;
+  el('detail-title').textContent = `${job.id} — ${job.status}(実費 ¥${job.actual_cost} / 上限 ¥${job.hard_limit})`;
+  el('actions').innerHTML = actionButtons(job);
+  el('tasks').innerHTML = tasks.map((task) => `
+    <tr><td>${esc(task.id)}</td><td>${esc(task.title)}</td><td class="status">${esc(task.status)}</td>
+    <td>${task.attempt_count}/${task.max_attempts}</td><td>${esc(task.checkpoint_id ?? '')}</td></tr>`).join('');
+  el('checkpoints').innerHTML = checkpoints.map((cp) => `
+    <tr><td>${esc(cp.checkpoint_id)}</td><td>${esc(cp.task_id ?? '')}</td><td>${esc(cp.gate_status)}</td>
+    <td class="status">${esc(cp.commit_sha.slice(0, 8))}</td><td class="muted">${esc(cp.created_at)}</td></tr>`).join('');
+  el('interventions').innerHTML = interventions.map((row) => `
+    <tr><td>${esc(row.reason)}</td><td>${esc(row.task_id ?? '')}</td><td>${esc(row.note ?? '')}</td>
+    <td>${esc(row.resolution ?? '(未解決)')}</td><td class="muted">${esc(row.resolved_at ?? '')}</td></tr>`).join('');
+  el('events').innerHTML = events.slice(-30).reverse().map((event) => `
+    <tr><td class="muted">${esc(event.timestamp)}</td><td>${esc(event.type)}</td>
+    <td>${esc(event.task_id ?? '')}</td><td>${esc(event.actor)}</td>
+    <td class="muted">${esc(JSON.stringify(event.metadata))}</td></tr>`).join('');
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
