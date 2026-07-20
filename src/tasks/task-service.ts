@@ -131,7 +131,7 @@ export class TaskService {
       id: `EVT-${randomUUID()}`,
       job_id: jobId,
       task_id: taskId,
-      type: 'TASK_READY',
+      type: 'TASK_REOPENED',
       actor,
       timestamp: now,
       metadata: { from_status: task.status, to_status: 'PENDING', reopened_from: task.status, ...metadata }
