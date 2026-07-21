@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-nocheck
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { createApplication } from './app.js';
 import { JOB_STATUSES, allowedTransitions } from './domain/job.js';
 
@@ -59,6 +60,7 @@ function help(): void {
   process.stdout.write(`  job:run <job-id>\n`);
   process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--note <text>]\n`);
   process.stdout.write(`  serve [--port <n>]\n`);
+  process.stdout.write(`  template:hash <template-id>\n`);
   process.stdout.write(`  m1:demo\n`);
   process.stdout.write(`  statuses\n`);
   process.stdout.write(`  demo\n`);
@@ -147,6 +149,15 @@ async function main(): Promise<void> {
           note: stringFlag(flags.note)
         }));
         break;
+      case 'template:hash': {
+        const templateId = required(positionals[0], 'template-id');
+        const { computeTemplateHash } = await import('./workspace/template-validator.js');
+        const manifestPath = resolve(process.cwd(), 'templates', templateId, 'template-manifest.json');
+        const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+        const repositoryPath = resolve(process.cwd(), 'templates', templateId, manifest.repository_root ?? 'repository');
+        output({ template_id: templateId, content_sha256: computeTemplateHash(repositoryPath, manifest.template_version) });
+        break;
+      }
       case 'serve': {
         const { startServer } = await import('./api/server.js');
         const port = typeof flags.port === 'string' ? Number(flags.port) : 4600;

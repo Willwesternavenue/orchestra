@@ -1,0 +1,29 @@
+{
+  "schema_version": "0.1",
+  "commands": {
+    "node_version": {
+      "executable": "node",
+      "fixed_args": ["--version"],
+      "allow_extra_args": false,
+      "timeout_seconds": 30,
+      "network": false,
+      "mutates_files": false
+    },
+    "check_greet": {
+      "executable": "node",
+      "fixed_args": ["--check", "src/greet.js"],
+      "allow_extra_args": false,
+      "timeout_seconds": 30,
+      "network": false,
+      "mutates_files": false
+    },
+    "verify_tests": {
+      "executable": "node",
+      "fixed_args": ["--test", "tests/*.test.js"],
+      "allow_extra_args": false,
+      "timeout_seconds": 120,
+      "network": false,
+      "mutates_files": false
+    }
+  }
+}

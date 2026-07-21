@@ -1,0 +1,5 @@
+{
+  "id": "001_initial",
+  "schema_version": "m1-fake-db-v1",
+  "seed": { "messages": ["hello"] }
+}

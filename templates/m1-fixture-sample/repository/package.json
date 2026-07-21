@@ -1,0 +1,8 @@
+{
+  "name": "m1-fixture-sample",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify": "node --test tests/*.test.js"
+  }
+}

@@ -115,3 +115,45 @@ test('M1.5 path safety: safe job id, relative paths, root escape, entry types (M
     assert.throws(() => assertInsideRoot(join(root, 'evil', 'new-file.txt'), root), (e) => e.code === 'WORKSPACE_PATH_ESCAPE');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('M1.5 template: load + validate accepts valid package, rejects missing/invalid (M1-AT-003/004/005)', async () => {
+  const { TemplateRegistry } = await import('../src/workspace/template-registry.js');
+  const { validateTemplate, computeTemplateHash } = await import('../src/workspace/template-validator.js');
+  const { writeTemplatePackage } = await import('./helpers.js');
+  const root = mkdtempSync(join(tmpdir(), 'tpl-'));
+  try {
+    writeTemplatePackage(root, 'tpl-ok');
+    const registry = new TemplateRegistry({ project_root: root });
+    const pkg = registry.load('tpl-ok');
+    assert.equal(pkg.manifest.template_id, 'tpl-ok');
+    assert.doesNotThrow(() => validateTemplate(pkg));
+
+    assert.throws(() => registry.load('no-such-template'), (e) => e.code === 'TEMPLATE_NOT_FOUND');
+
+    writeTemplatePackage(root, 'tpl-forbidden', { forbiddenFile: '.env' });
+    assert.throws(() => validateTemplate(registry.load('tpl-forbidden')), (e) => e.code === 'TEMPLATE_HASH_MISMATCH' || e.code === 'TEMPLATE_FORBIDDEN_FILE');
+    // hash は禁止ファイル込みで再計算されるため、manifest hash を合わせた上で禁止検査に落ちることも確認
+    const base = join(root, 'templates', 'tpl-forbidden');
+    const manifest = JSON.parse(readFileSync(join(base, 'template-manifest.json'), 'utf8'));
+    manifest.content_sha256 = computeTemplateHash(join(base, 'repository'), '1.0.0');
+    writeFileSync(join(base, 'template-manifest.json'), JSON.stringify(manifest));
+    assert.throws(() => validateTemplate(registry.load('tpl-forbidden')), (e) => e.code === 'TEMPLATE_FORBIDDEN_FILE');
+
+    writeTemplatePackage(root, 'tpl-badhash', { badHash: true });
+    assert.throws(() => validateTemplate(registry.load('tpl-badhash')), (e) => e.code === 'TEMPLATE_HASH_MISMATCH');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('M1.5 template: hash is deterministic and content-sensitive (§7.4)', async () => {
+  const { computeTemplateHash } = await import('../src/workspace/template-validator.js');
+  const { writeTemplatePackage } = await import('./helpers.js');
+  const root = mkdtempSync(join(tmpdir(), 'tplh-'));
+  try {
+    const base = writeTemplatePackage(root, 'tpl-h');
+    const h1 = computeTemplateHash(join(base, 'repository'), '1.0.0');
+    const h2 = computeTemplateHash(join(base, 'repository'), '1.0.0');
+    assert.equal(h1, h2);
+    writeFileSync(join(base, 'repository/src/index.js'), 'export function add(a, b) {\n  return a + b + 0;\n}\n');
+    assert.notEqual(computeTemplateHash(join(base, 'repository'), '1.0.0'), h1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -26,7 +26,8 @@ export class WorkspaceManager {
       throw new Error(`Workspace cannot be created from status ${job.status}`);
     }
     const templateDir = resolve(this.config.project_root, 'templates', job.template_id);
-    if (!existsSync(templateDir)) throw new Error(`Template not found: ${templateDir}`);
+    const repositoryPath = join(templateDir, 'repository');
+    if (!existsSync(repositoryPath)) throw new Error(`Template repository not found: ${repositoryPath}`);
     const repoPath = this.pathFor(jobId);
     if (existsSync(repoPath)) throw new Error(`Workspace already exists: ${repoPath}`);
 
@@ -34,7 +35,7 @@ export class WorkspaceManager {
     this.jobs.transition(jobId, 'WORKSPACE_PREPARING', { actor, reason: 'M1 workspace creation' });
 
     mkdirSync(repoPath, { recursive: true });
-    cpSync(templateDir, repoPath, { recursive: true });
+    cpSync(repositoryPath, repoPath, { recursive: true });
 
     this.git.init(repoPath);
     this.git.addAll(repoPath);

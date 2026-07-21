@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApplication } from '../src/app.js';
+import { writeTemplatePackage } from './helpers.js';
 import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
 import { matchesAny, matchesGlob } from '../src/domain/glob.js';
 import { GitRunner, resolveGitBinary } from '../src/git/git-runner.js';
@@ -13,8 +14,6 @@ import { CommandRunner } from '../src/commands/command-runner.js';
 export function harness() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
   mkdirSync(join(root, 'config'), { recursive: true });
-  mkdirSync(join(root, 'templates', 'm1-fixture-sample', 'src'), { recursive: true });
-  mkdirSync(join(root, 'templates', 'm1-fixture-sample', 'tests'), { recursive: true });
   mkdirSync(join(root, 'examples', 'm1-fixtures'), { recursive: true });
 
   writeFileSync(join(root, 'config/default.json'), JSON.stringify({
@@ -36,15 +35,8 @@ export function harness() {
     git: { binary: 'git' }
   }, null, 2));
 
-  // M1 サンプルテンプレート(依存ゼロの極小 Node パッケージ)
-  writeFileSync(join(root, 'templates/m1-fixture-sample/package.json'), JSON.stringify({
-    name: 'm1-fixture-sample', private: true, type: 'module'
-  }, null, 2));
-  writeFileSync(join(root, 'templates/m1-fixture-sample/src/index.js'),
-    'export function add(a, b) {\n  return a + b;\n}\n');
-  writeFileSync(join(root, 'templates/m1-fixture-sample/tests/index.test.js'),
-    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/index.js';\n\ntest('add', () => {\n  assert.equal(add(1, 2), 3);\n});\n");
-  writeFileSync(join(root, 'templates/m1-fixture-sample/network-allowlist.json'), JSON.stringify({ hosts: [] }));
+  // M1 サンプルテンプレート(パッケージ形式で生成)
+  writeTemplatePackage(root, 'm1-fixture-sample');
   writeFileSync(join(root, 'examples/project_spec.json'), JSON.stringify({
     schema_version: '0.1', project: { id: 'PRJ-M1' }, acceptance_tests: [], out_of_scope: []
   }));

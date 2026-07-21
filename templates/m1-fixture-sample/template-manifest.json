@@ -1,0 +1,14 @@
+{
+  "schema_version": "0.1",
+  "template_id": "m1-fixture-sample",
+  "template_version": "1.0.0",
+  "display_name": "M1 Fixture Sample",
+  "repository_root": "repository",
+  "default_branch": "main",
+  "required_files": ["package.json", "src/index.js"],
+  "forbidden_patterns": [".env", ".env.*", "**/.env", "**/.env.*", "node_modules/**", ".git/**", "*.pem", "*.key"],
+  "baseline_commands": ["verify_tests"],
+  "rollback_smoke_commands": ["verify_tests"],
+  "database_adapter": "filesystem-test-db",
+  "content_sha256": "0f31c46243d7bf69f01ce603eb4bed09faa3e5ba2260a7e47eedcfbd5bb46bcd"
+}
