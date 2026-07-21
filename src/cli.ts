@@ -54,6 +54,7 @@ function help(): void {
   process.stdout.write(`  job:cancel <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:events <job-id>\n`);
   process.stdout.write(`  job:validate <job-id>\n`);
+  process.stdout.write(`  recover\n`);
   process.stdout.write(`  workspace:prepare <job-id>\n`);
   process.stdout.write(`  workspace:get <job-id>\n`);
   process.stdout.write(`  workspace:validate <job-id>\n`);
@@ -133,7 +134,11 @@ async function main(): Promise<void> {
         output(app.jobs.transition(jobId, 'WORKSPACE_PREPARING', { reason: 'input validated' }));
         break;
       }
+      case 'recover':
+        output(app.recovery.recover());
+        break;
       case 'workspace:prepare':
+        app.recovery.recover();
         output(await app.workspaces.prepare(required(positionals[0], 'job-id')));
         break;
       case 'workspace:get':
@@ -158,6 +163,7 @@ async function main(): Promise<void> {
         output(app.store.listCheckpoints(required(positionals[0], 'job-id')));
         break;
       case 'job:run':
+        app.recovery.recover();
         output(await app.runner.runJob(required(positionals[0], 'job-id')));
         break;
       case 'command:run': {

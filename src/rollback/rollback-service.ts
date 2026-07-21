@@ -16,8 +16,9 @@ export class RollbackService {
   private readonly locks: any;
   private readonly commands: any;
   private readonly workspaces: any;
+  private readonly operations: any;
 
-  constructor(deps: { store: any; config: any; jobs: any; git: any; locks: any; commands: any; workspaces: any }) {
+  constructor(deps: { store: any; config: any; jobs: any; git: any; locks: any; commands: any; workspaces: any; operations: any }) {
     this.store = deps.store;
     this.config = deps.config;
     this.jobs = deps.jobs;
@@ -25,6 +26,7 @@ export class RollbackService {
     this.locks = deps.locks;
     this.commands = deps.commands;
     this.workspaces = deps.workspaces;
+    this.operations = deps.operations;
   }
 
   private protectedPatterns(): string[] {
@@ -58,7 +60,8 @@ export class RollbackService {
     this.git.run(workspace.repository_path, ['cat-file', '-e', checkpoint.commit_sha]);
     this.git.assertCommitState(workspace.repository_path, workspace.branch_name);
 
-    return this.locks.withLock(jobId, 'ROLLBACK', workspace.id, async () => {
+    return this.locks.withLock(jobId, 'ROLLBACK', workspace.id, async () =>
+      this.operations.wrap('ROLLBACK', { jobId, workspaceId: workspace.id, request: { checkpoint_id: checkpointId } }, async () => {
       const now = () => new Date().toISOString();
       const runId = `RB-${randomUUID()}`;
       const sourceSha = this.git.revParse(workspace.repository_path);
@@ -160,6 +163,7 @@ export class RollbackService {
         }
         throw error;
       }
-    });
+      })
+    );
   }
 }

@@ -15,8 +15,9 @@ export class CheckpointService {
   workspaces: any;
   locks: any;
   commands: any;
+  operations: any;
 
-  constructor(options: { store: any; config: any; jobs: any; git: any; tasks: any; workspaces: any; locks: any; commands: any }) {
+  constructor(options: { store: any; config: any; jobs: any; git: any; tasks: any; workspaces: any; locks: any; commands: any; operations: any }) {
     this.store = options.store;
     this.config = options.config;
     this.jobs = options.jobs;
@@ -25,12 +26,14 @@ export class CheckpointService {
     this.workspaces = options.workspaces;
     this.locks = options.locks;
     this.commands = options.commands;
+    this.operations = options.operations;
   }
 
   async create(input: { jobId: string; taskId: string | null; type: CheckpointType; actor: string }): Promise<any> {
     const { jobId, taskId, type, actor } = input;
     const workspace = this.workspaces.get(jobId);
-    return this.locks.withLock(jobId, 'CHECKPOINT_CREATE', workspace.id, async () => {
+    return this.locks.withLock(jobId, 'CHECKPOINT_CREATE', workspace.id, async () =>
+      this.operations.wrap('CHECKPOINT_CREATE', { jobId, workspaceId: workspace.id }, async () => {
       const reject = (code: string, message: string): never => {
         this.store.insertEvent({
           id: `EVT-${randomUUID()}`, job_id: jobId, task_id: taskId, type: 'CHECKPOINT_REJECTED',
@@ -80,7 +83,8 @@ export class CheckpointService {
         id: `EVT-${randomUUID()}`, job_id: jobId, task_id: taskId, type: 'CHECKPOINT_CREATED',
         actor, timestamp: now, metadata: { checkpoint_id: checkpointId, commit_sha: sha, type }
       });
-    });
+      })
+    );
   }
 
   async commitTask(jobId: string, taskId: string, actor = 'RUNNER'): Promise<any> {

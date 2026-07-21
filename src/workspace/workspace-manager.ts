@@ -15,14 +15,16 @@ export class WorkspaceManager {
   private readonly git: any;
   private readonly locks: any;
   private readonly registry: any;
+  private readonly operations: any;
 
-  constructor(deps: { store: any; config: any; jobs: any; git: any; locks: any; registry: any }) {
+  constructor(deps: { store: any; config: any; jobs: any; git: any; locks: any; registry: any; operations: any }) {
     this.store = deps.store;
     this.config = deps.config;
     this.jobs = deps.jobs;
     this.git = deps.git;
     this.locks = deps.locks;
     this.registry = deps.registry;
+    this.operations = deps.operations;
   }
 
   workspaceRootFor(jobId: string): string {
@@ -89,7 +91,9 @@ export class WorkspaceManager {
       throw new OrchestratorError('WORKSPACE_PREPARATION_FAILED', `Workspace cannot be prepared from job status ${job.status}`);
     }
     try {
-      return await this.locks.withLock(jobId, 'WORKSPACE_PREPARE', null, async () => this.doPrepare(jobId, actor));
+      return await this.locks.withLock(jobId, 'WORKSPACE_PREPARE', null, async () =>
+        this.operations.wrap('WORKSPACE_PREPARE', { jobId, request: { template_id: job.template_id } }, async () => this.doPrepare(jobId, actor))
+      );
     } catch (error) {
       const code = (error as OrchestratorError).code ?? '';
       const target = SAFETY_VIOLATION_CODES.has(code) ? 'FAILED_SAFE' : 'HUMAN_INTERVENTION_REQUIRED';

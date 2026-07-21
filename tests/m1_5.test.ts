@@ -14,6 +14,7 @@ import { loadCommandPolicy, resolveCommand } from '../src/commands/command-polic
 import { parsePorcelain } from '../src/git/git-status-parser.js';
 import { runProcess } from '../src/commands/process-controller.js';
 import { CommandLogWriter } from '../src/commands/log-writer.js';
+import { CrashRecovery } from '../src/operations/crash-recovery.js';
 
 test('M1-AT-001/006/007: prepare creates atomic workspace, baseline commit/tag/checkpoint, ends at PLANNING', async () => {
   const h = harness();
@@ -606,5 +607,52 @@ test('M1-AT-018: rollback smoke failure is not treated as success (workspace BRO
     const types = h.app.jobs.events(job.id).map((e) => e.type);
     assert.ok(types.includes('ROLLBACK_VALIDATION_FAILED'));
     assert.equal(h.app.store.listRollbackRuns(job.id).at(-1).status, 'VALIDATION_FAILED');
+  } finally { h.close(); }
+});
+
+test('M1-AT-021/§16.3: crash recovery settles open operations safely', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const now = new Date().toISOString();
+
+    // 1) WORKSPACE_PREPARE: 残骸 tmp だけ → 掃除して FAILED
+    const tmpDir = join(h.app.config.storage.home_path, 'tmp', 'workspace-deadbeef');
+    mkdirSync(tmpDir, { recursive: true });
+    h.app.store.insertOperation({ id: 'OP-P', job_id: job.id, workspace_id: null, type: 'WORKSPACE_PREPARE', status: 'STARTED', current_step: 'expand', request_json: '{}', result_json: null, started_at: now, updated_at: now, completed_at: null, error_code: null });
+
+    // 2) COMMAND_RUN: RUNNING のまま + 死んだ pid → FAILED 確定
+    h.app.store.insertCommandRun({ id: 'CMD-ORPHAN', job_id: job.id, workspace_id: ws.id, command_id: 'verify_tests', executable_path: '/x', args_json: '[]', cwd: ws.repository_path, status: 'RUNNING', pid: 999999, exit_code: null, signal: null, timed_out: 0, cancelled: 0, stdout_path: null, stderr_path: null, stdout_bytes: null, stderr_bytes: null, started_at: now, ended_at: null, duration_ms: null, error_code: null });
+    h.app.store.insertOperation({ id: 'OP-C', job_id: job.id, workspace_id: ws.id, type: 'COMMAND_RUN', status: 'STARTED', current_step: 'spawn', request_json: JSON.stringify({ command_run_id: 'CMD-ORPHAN' }), result_json: null, started_at: now, updated_at: now, completed_at: null, error_code: null });
+
+    // 3) ROLLBACK: 開いたまま → workspace BROKEN + job HIR
+    h.app.store.insertOperation({ id: 'OP-R', job_id: job.id, workspace_id: ws.id, type: 'ROLLBACK', status: 'APPLYING', current_step: 'reset', request_json: '{}', result_json: null, started_at: now, updated_at: now, completed_at: null, error_code: null });
+
+    const recovery = new CrashRecovery({ store: h.app.store, config: h.app.config, jobs: h.app.jobs, workspaces: h.app.workspaces, locks: h.app.locks });
+    const report = recovery.recover('TEST');
+
+    assert.ok(!existsSync(tmpDir));
+    assert.equal(h.app.store.getOperation('OP-P').status, 'FAILED');
+    assert.equal(h.app.store.getCommandRun('CMD-ORPHAN').status, 'FAILED');
+    assert.equal(h.app.store.getCommandRun('CMD-ORPHAN').error_code, 'ORPHANED_BY_RESTART');
+    assert.equal(h.app.store.getOperation('OP-R').status, 'FAILED');
+    assert.equal(h.app.store.getWorkspaceByJob(job.id).status, 'BROKEN');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    assert.equal(report.handled.length, 3);
+    assert.equal(h.app.store.listOpenOperations().length, 0);
+  } finally { h.close(); }
+});
+
+test('M1.5 operations: successful flows leave no open operations', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    await h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(h.app.store.listOpenOperations().length, 0);
+    const opTypes = h.app.store.db.prepare('SELECT DISTINCT type FROM operations WHERE job_id = ?').all(job.id).map((r) => r.type).sort();
+    assert.deepEqual(opTypes, ['CHECKPOINT_CREATE', 'COMMAND_RUN', 'WORKSPACE_PREPARE']);
   } finally { h.close(); }
 });

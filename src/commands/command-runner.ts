@@ -23,10 +23,12 @@ export class CommandRunner {
   private readonly policyCache = new Map<string, CommandPolicy>();
   private readonly executableCache = new Map<string, { path: string; version: string }>();
   private readonly running = new Map<string, RunningProcess>();
+  private readonly operations: any;
 
-  constructor(deps: { store: any; config: any }) {
+  constructor(deps: { store: any; config: any; operations: any }) {
     this.store = deps.store;
     this.config = deps.config;
+    this.operations = deps.operations;
   }
 
   private policyFor(workspace: WorkspaceRecord): CommandPolicy {
@@ -132,82 +134,85 @@ export class CommandRunner {
       }
     });
 
-    this.store.insertCommandRun({
-      id, job_id: jobId, workspace_id: workspace.id, command_id: commandId,
-      executable_path: executable.path, args_json: JSON.stringify(definition.fixed_args),
-      cwd: workspace.repository_path, status: 'RUNNING', exit_code: null, signal: null,
-      timed_out: 0, cancelled: 0, stdout_path: null, stderr_path: null,
-      stdout_bytes: null, stderr_bytes: null, started_at: now(), ended_at: null,
-      duration_ms: null, error_code: null
-    });
-    this.event(jobId, 'COMMAND_STARTED', actor, { command_run_id: id, command_id: commandId });
+    return this.operations.wrap('COMMAND_RUN', { jobId, workspaceId: workspace.id, request: { command_run_id: id, command_id: commandId } }, async () => {
+      this.store.insertCommandRun({
+        id, job_id: jobId, workspace_id: workspace.id, command_id: commandId,
+        executable_path: executable.path, args_json: JSON.stringify(definition.fixed_args),
+        cwd: workspace.repository_path, status: 'RUNNING', exit_code: null, signal: null,
+        timed_out: 0, cancelled: 0, stdout_path: null, stderr_path: null,
+        stdout_bytes: null, stderr_bytes: null, started_at: now(), ended_at: null,
+        duration_ms: null, error_code: null
+      });
+      this.event(jobId, 'COMMAND_STARTED', actor, { command_run_id: id, command_id: commandId });
 
-    const proc = runProcess({
-      executablePath: executable.path,
-      args: definition.fixed_args,
-      cwd: workspace.repository_path,
-      env: this.buildEnv(),
-      timeoutMs: definition.timeout_seconds * 1000,
-      graceMs: (this.config.commands?.termination_grace_seconds ?? 5) * 1000,
-      onStdout: (chunk) => writer.writeStdout(chunk),
-      onStderr: (chunk) => writer.writeStderr(chunk)
-    });
-    this.running.set(id, proc);
+      const proc = runProcess({
+        executablePath: executable.path,
+        args: definition.fixed_args,
+        cwd: workspace.repository_path,
+        env: this.buildEnv(),
+        timeoutMs: definition.timeout_seconds * 1000,
+        graceMs: (this.config.commands?.termination_grace_seconds ?? 5) * 1000,
+        onStdout: (chunk) => writer.writeStdout(chunk),
+        onStderr: (chunk) => writer.writeStderr(chunk)
+      });
+      this.running.set(id, proc);
+      this.store.db.prepare('UPDATE command_runs SET pid = ? WHERE id = ?').run(proc.pid ?? null, id);
 
-    try {
-      const outcome = await proc.done;
-      const logs = await writer.close();
-      let status: CommandRunRecord['status'];
-      let errorCode: string | null = null;
-      if (logLimitHit) {
-        status = 'FAILED';
-        errorCode = 'COMMAND_LOG_LIMIT';
-      } else if (outcome.cancelled) {
-        status = 'CANCELLED';
-        errorCode = 'COMMAND_CANCELLED';
-      } else if (outcome.timed_out) {
-        status = 'TIMED_OUT';
-        errorCode = 'COMMAND_TIMEOUT';
-      } else if (outcome.exit_code === 0) {
-        status = 'SUCCEEDED';
-      } else {
-        status = 'FAILED';
-        errorCode = 'COMMAND_FAILED';
+      try {
+        const outcome = await proc.done;
+        const logs = await writer.close();
+        let status: CommandRunRecord['status'];
+        let errorCode: string | null = null;
+        if (logLimitHit) {
+          status = 'FAILED';
+          errorCode = 'COMMAND_LOG_LIMIT';
+        } else if (outcome.cancelled) {
+          status = 'CANCELLED';
+          errorCode = 'COMMAND_CANCELLED';
+        } else if (outcome.timed_out) {
+          status = 'TIMED_OUT';
+          errorCode = 'COMMAND_TIMEOUT';
+        } else if (outcome.exit_code === 0) {
+          status = 'SUCCEEDED';
+        } else {
+          status = 'FAILED';
+          errorCode = 'COMMAND_FAILED';
+        }
+        const record = this.store.updateCommandRun({
+          id, status, exit_code: outcome.exit_code, signal: outcome.signal,
+          timed_out: outcome.timed_out ? 1 : 0, cancelled: outcome.cancelled ? 1 : 0,
+          stdout_bytes: logs.stdout_bytes, stderr_bytes: logs.stderr_bytes,
+          ended_at: now(), duration_ms: outcome.duration_ms, error_code: errorCode
+        });
+        // stdout/stderr の path は insert 時 null なので、確定値で上書き
+        this.store.db.prepare('UPDATE command_runs SET stdout_path = ?, stderr_path = ? WHERE id = ?')
+          .run(logs.stdout_path, logs.stderr_path, id);
+        const eventType = status === 'SUCCEEDED' ? 'COMMAND_COMPLETED'
+          : status === 'TIMED_OUT' ? 'COMMAND_TIMED_OUT'
+          : status === 'CANCELLED' ? 'COMMAND_CANCELLED'
+          : 'COMMAND_FAILED';
+        this.event(jobId, eventType, actor, {
+          command_run_id: id, command_id: commandId, status, exit_code: outcome.exit_code,
+          duration_ms: outcome.duration_ms, stdout_bytes: logs.stdout_bytes, stderr_bytes: logs.stderr_bytes,
+          stdout_excerpt: excerpt(logs.stdout_path), stderr_excerpt: excerpt(logs.stderr_path)
+        });
+        return this.store.getCommandRun(id);
+      } catch (error) {
+        try { await writer.close(); } catch { /* ignore */ }
+        this.store.updateCommandRun({
+          id, status: 'FAILED', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
+          stdout_bytes: null, stderr_bytes: null, ended_at: now(),
+          duration_ms: 0, error_code: 'COMMAND_FAILED'
+        });
+        this.event(jobId, 'COMMAND_FAILED', actor, {
+          command_run_id: id, command_id: commandId, status: 'FAILED',
+          error_code: 'COMMAND_FAILED', error: (error as Error).message
+        });
+        return this.store.getCommandRun(id);
+      } finally {
+        this.running.delete(id);
       }
-      const record = this.store.updateCommandRun({
-        id, status, exit_code: outcome.exit_code, signal: outcome.signal,
-        timed_out: outcome.timed_out ? 1 : 0, cancelled: outcome.cancelled ? 1 : 0,
-        stdout_bytes: logs.stdout_bytes, stderr_bytes: logs.stderr_bytes,
-        ended_at: now(), duration_ms: outcome.duration_ms, error_code: errorCode
-      });
-      // stdout/stderr の path は insert 時 null なので、確定値で上書き
-      this.store.db.prepare('UPDATE command_runs SET stdout_path = ?, stderr_path = ? WHERE id = ?')
-        .run(logs.stdout_path, logs.stderr_path, id);
-      const eventType = status === 'SUCCEEDED' ? 'COMMAND_COMPLETED'
-        : status === 'TIMED_OUT' ? 'COMMAND_TIMED_OUT'
-        : status === 'CANCELLED' ? 'COMMAND_CANCELLED'
-        : 'COMMAND_FAILED';
-      this.event(jobId, eventType, actor, {
-        command_run_id: id, command_id: commandId, status, exit_code: outcome.exit_code,
-        duration_ms: outcome.duration_ms, stdout_bytes: logs.stdout_bytes, stderr_bytes: logs.stderr_bytes,
-        stdout_excerpt: excerpt(logs.stdout_path), stderr_excerpt: excerpt(logs.stderr_path)
-      });
-      return this.store.getCommandRun(id);
-    } catch (error) {
-      try { await writer.close(); } catch { /* ignore */ }
-      this.store.updateCommandRun({
-        id, status: 'FAILED', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
-        stdout_bytes: null, stderr_bytes: null, ended_at: now(),
-        duration_ms: 0, error_code: 'COMMAND_FAILED'
-      });
-      this.event(jobId, 'COMMAND_FAILED', actor, {
-        command_run_id: id, command_id: commandId, status: 'FAILED',
-        error_code: 'COMMAND_FAILED', error: (error as Error).message
-      });
-      return this.store.getCommandRun(id);
-    } finally {
-      this.running.delete(id);
-    }
+    });
   }
 
   async cancel(commandRunId: string): Promise<void> {
