@@ -34,7 +34,14 @@ export function harness() {
     },
     git: { binary: 'git', user_name: 'Orchestrator Bot', user_email: 'orchestrator@local.invalid' },
     locks: { ttl_seconds: 60, heartbeat_seconds: 10 },
-    workspace: { root_dir: 'workspaces', temporary_dir: 'tmp', retention_days: 14 }
+    workspace: { root_dir: 'workspaces', temporary_dir: 'tmp', retention_days: 14 },
+    commands: {
+      log_dir: 'command-logs',
+      default_timeout_seconds: 120,
+      termination_grace_seconds: 5,
+      max_log_bytes: 10485760,
+      allowed_executables: ['git', 'node', 'npm', 'npx']
+    }
   }, null, 2));
 
   // M1 サンプルテンプレート(パッケージ形式で生成)

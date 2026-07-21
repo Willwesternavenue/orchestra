@@ -10,6 +10,9 @@ import { harness } from './m1.test.js';
 import { safeJobId, assertSafeRelativePath, assertInsideRoot, assertRegularEntry } from '../src/workspace/path-safety.js';
 import { OrchestratorError } from '../src/domain/errors.js';
 import { prepareReadyWorkspace } from './helpers.js';
+import { loadCommandPolicy, resolveCommand } from '../src/commands/command-policy.js';
+import { runProcess } from '../src/commands/process-controller.js';
+import { CommandLogWriter } from '../src/commands/log-writer.js';
 
 test('M1-AT-001/006/007: prepare creates atomic workspace, baseline commit/tag/checkpoint, ends at PLANNING', async () => {
   const h = harness();
@@ -295,4 +298,68 @@ test('M1.5 workspace: post-rename failure leaves no orphan workspace/record/chec
     assert.equal(h.app.store.listCheckpoints(job.id).length, 0);
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
   } finally { h.close(); }
+});
+
+test('M1.5 policy: load/resolve valid policy, reject unknown command and bad shape', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pol-'));
+  try {
+    const policyPath = join(dir, 'command-policy.json');
+    writeFileSync(policyPath, JSON.stringify({
+      schema_version: '0.1',
+      commands: { node_version: { executable: 'node', fixed_args: ['--version'], allow_extra_args: false, timeout_seconds: 30, network: false, mutates_files: false } }
+    }));
+    const policy = loadCommandPolicy(policyPath);
+    assert.equal(resolveCommand(policy, 'node_version').executable, 'node');
+    assert.throws(() => resolveCommand(policy, 'rm_rf'), (e) => e.code === 'COMMAND_NOT_ALLOWED');
+
+    writeFileSync(policyPath, JSON.stringify({ schema_version: '0.1', commands: { bad: { executable: 'node', fixed_args: ['x'], allow_extra_args: true, timeout_seconds: 30, network: false, mutates_files: false } } }));
+    assert.throws(() => loadCommandPolicy(policyPath), (e) => e.code === 'COMMAND_NOT_ALLOWED');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('M1.5 process controller: success, timeout kill, cancel (M1-AT-010 相当)', async () => {
+  const ok = runProcess({
+    executablePath: process.execPath, args: ['--eval', 'console.log("hi")'],
+    cwd: tmpdir(), env: { PATH: process.env.PATH }, timeoutMs: 5000, graceMs: 500,
+    onStdout: () => {}, onStderr: () => {}
+  });
+  const okOutcome = await ok.done;
+  assert.equal(okOutcome.exit_code, 0);
+  assert.equal(okOutcome.timed_out, false);
+
+  const hang = runProcess({
+    executablePath: process.execPath, args: ['--eval', 'setInterval(() => {}, 1000)'],
+    cwd: tmpdir(), env: { PATH: process.env.PATH }, timeoutMs: 300, graceMs: 200,
+    onStdout: () => {}, onStderr: () => {}
+  });
+  const hangOutcome = await hang.done;
+  assert.equal(hangOutcome.timed_out, true);
+  assert.notEqual(hangOutcome.exit_code, 0);
+
+  const cancelled = runProcess({
+    executablePath: process.execPath, args: ['--eval', 'setInterval(() => {}, 1000)'],
+    cwd: tmpdir(), env: { PATH: process.env.PATH }, timeoutMs: 10_000, graceMs: 200,
+    onStdout: () => {}, onStderr: () => {}
+  });
+  setTimeout(() => cancelled.cancel(), 100);
+  const cancelledOutcome = await cancelled.done;
+  assert.equal(cancelledOutcome.cancelled, true);
+});
+
+test('M1.5 log writer: streams to files, fires onLimit once past maxBytes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'logw-'));
+  try {
+    let limitCalls = 0;
+    const writer = new CommandLogWriter({ dir, baseName: 'CMD-TEST', maxBytes: 10, onLimit: () => { limitCalls += 1; } });
+    writer.writeStdout(Buffer.from('123456'));
+    writer.writeStderr(Buffer.from('789'));
+    assert.equal(limitCalls, 0);
+    writer.writeStdout(Buffer.from('ABCDE'));
+    writer.writeStdout(Buffer.from('F'));
+    assert.equal(limitCalls, 1);
+    const result = await writer.close();
+    assert.equal(readFileSync(result.stdout_path, 'utf8'), '123456ABCDEF');
+    assert.equal(result.stdout_bytes, 12);
+    assert.equal(result.stderr_bytes, 3);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
