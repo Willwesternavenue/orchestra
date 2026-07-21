@@ -109,5 +109,9 @@ test('M1.5 path safety: safe job id, relative paths, root escape, entry types (M
     assert.throws(() => assertRegularEntry(join(root, 'evil')), (e) => e.code === 'TEMPLATE_SYMLINK_FORBIDDEN');
     assert.doesNotThrow(() => assertRegularEntry(join(root, 'inside/f.txt')));
     assert.doesNotThrow(() => assertRegularEntry(join(root, 'inside')));
+    // 正当な未作成パス(root 配下)は許可される(macOS /var->/private/var 回帰)
+    assert.doesNotThrow(() => assertInsideRoot(join(root, 'inside', 'not-created-yet.txt'), root));
+    // 未作成の leaf が symlink ディレクトリ配下にある場合の脱出も拒否する
+    assert.throws(() => assertInsideRoot(join(root, 'evil', 'new-file.txt'), root), (e) => e.code === 'WORKSPACE_PATH_ESCAPE');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
