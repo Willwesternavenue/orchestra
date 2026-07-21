@@ -14,6 +14,7 @@ export class BuildRunner {
   checkpoints: any;
   commands: any;
   workspaces: any;
+  rollbacks: any;
 
   constructor(options: any) {
     this.store = options.store;
@@ -23,6 +24,7 @@ export class BuildRunner {
     this.checkpoints = options.checkpoints;
     this.commands = options.commands;
     this.workspaces = options.workspaces;
+    this.rollbacks = options.rollbacks;
   }
 
   async runJob(jobId: string, actor = 'RUNNER'): Promise<any> {
@@ -87,9 +89,9 @@ export class BuildRunner {
         this.tasks.setStatus(jobId, task.id, 'FAILED', { actor, metadata: { attempt, ...failure } });
       }
       const checkpoint = this.store.latestCheckpoint(jobId);
-      this.checkpoints.rollback(jobId, {
-        taskId: task.id, checkpointId: checkpoint.checkpoint_id,
-        reason: `attempt ${attempt} failed: ${failure.command_id}`, attempt, actor
+      await this.rollbacks.rollback({
+        jobId, checkpointId: checkpoint.checkpoint_id, taskId: task.id, attempt, actor,
+        reason: `attempt ${attempt} failed: ${failure.command_id}`
       });
 
       if (attempt < task.max_attempts) {
@@ -121,7 +123,7 @@ export class BuildRunner {
     return { job: this.jobs.get(jobId), completed, escalated };
   }
 
-  resolve(jobId: string, options: any): any {
+  async resolve(jobId: string, options: any): Promise<any> {
     const { resolution, checkpointId, note, operator = 'CLI' } = options;
     const job = this.jobs.get(jobId);
     if (job.status !== 'HUMAN_INTERVENTION_REQUIRED') {
@@ -137,9 +139,9 @@ export class BuildRunner {
       this.jobs.transition(jobId, 'READY', { actor: operator, reason: note ?? 'resolution: RESUME' });
     } else if (resolution === 'ROLLBACK_AND_RESUME') {
       if (!checkpointId) throw new Error('checkpointId is required for ROLLBACK_AND_RESUME');
-      this.checkpoints.rollback(jobId, {
-        taskId: intervention.task_id, checkpointId,
-        reason: note ?? 'resolution: ROLLBACK_AND_RESUME', attempt: 'resolution', actor: operator
+      await this.rollbacks.rollback({
+        jobId, checkpointId, taskId: intervention.task_id, attempt: 'resolution', actor: operator,
+        reason: note ?? 'resolution: ROLLBACK_AND_RESUME'
       });
       const checkpoint = this.store.getCheckpoint(jobId, checkpointId);
       this.store.updateJobGitInfo({

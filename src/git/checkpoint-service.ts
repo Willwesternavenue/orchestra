@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
@@ -116,56 +116,5 @@ export class CheckpointService {
     });
     this.tasks.setCheckpoint(jobId, taskId, checkpoint.checkpoint_id);
     return checkpoint;
-  }
-
-  rollback(jobId: string, options: any): any {
-    const { taskId, checkpointId, reason, attempt, actor = 'RUNNER' } = options;
-    const checkpoint = this.store.getCheckpoint(jobId, checkpointId);
-    if (!checkpoint) throw new Error(`Checkpoint not found: ${jobId}/${checkpointId}`);
-    const workspacePath = this.workspaces.pathFor(jobId);
-    const now = () => new Date().toISOString();
-
-    const evidencePath = join(
-      this.config.storage.home_path, 'orchestrator-output', jobId,
-      'attempts', `${taskId ?? 'job'}-${attempt ?? 0}`
-    );
-    mkdirSync(evidencePath, { recursive: true });
-    writeFileSync(join(evidencePath, 'diff.patch'), this.git.diffHead(workspacePath));
-    writeFileSync(join(evidencePath, 'untracked.txt'), this.git.statusPorcelain(workspacePath).join('\n'));
-    writeFileSync(join(evidencePath, 'meta.json'), JSON.stringify({
-      job_id: jobId, task_id: taskId ?? null, checkpoint_id: checkpointId,
-      commit_sha: checkpoint.commit_sha, reason: reason ?? null,
-      attempt: attempt ?? null, created_at: now()
-    }, null, 2));
-
-    this.store.insertEvent({
-      id: `EVT-${randomUUID()}`, job_id: jobId, task_id: taskId ?? null,
-      type: 'ROLLBACK_STARTED', actor, timestamp: now(),
-      metadata: { checkpoint_id: checkpointId, commit_sha: checkpoint.commit_sha, reason: reason ?? null }
-    });
-
-    try {
-      this.git.resetHard(workspacePath, checkpoint.commit_sha);
-      this.git.clean(workspacePath);
-      const clean = this.git.statusPorcelain(workspacePath).length === 0;
-      const head = this.git.revParse(workspacePath);
-      if (!clean || head !== checkpoint.commit_sha) {
-        throw new Error(`Rollback verification failed: clean=${clean} head=${head}`);
-      }
-    } catch (error) {
-      this.store.insertEvent({
-        id: `EVT-${randomUUID()}`, job_id: jobId, task_id: taskId ?? null,
-        type: 'ROLLBACK_FAILED', actor, timestamp: now(),
-        metadata: { checkpoint_id: checkpointId, error: (error as Error).message }
-      });
-      throw error;
-    }
-
-    this.store.insertEvent({
-      id: `EVT-${randomUUID()}`, job_id: jobId, task_id: taskId ?? null,
-      type: 'ROLLBACK_COMPLETED', actor, timestamp: now(),
-      metadata: { checkpoint_id: checkpointId, commit_sha: checkpoint.commit_sha, evidence_path: evidencePath }
-    });
-    return { evidence_path: evidencePath, commit_sha: checkpoint.commit_sha };
   }
 }

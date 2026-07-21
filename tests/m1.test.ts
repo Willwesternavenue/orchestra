@@ -300,8 +300,8 @@ test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; ro
     // rollback: 汚れたワークスペースが checkpoint へ戻り、証拠が保存される
     writeFileSync(join(workspace_path, 'src/greet.js'), 'broken content\n');
     writeFileSync(join(workspace_path, 'src/junk.js'), 'untracked junk\n');
-    const result = h.app.checkpoints.rollback(job.id, {
-      taskId: t1.id, checkpointId: 'CP-0002', reason: 'test rollback', attempt: 1, actor: 'TEST'
+    const result = await h.app.rollbacks.rollback({
+      jobId: job.id, checkpointId: 'CP-0002', taskId: t1.id, attempt: 1, actor: 'TEST', reason: 'test rollback'
     });
     assert.equal(h.app.git.statusPorcelain(workspace_path).length, 0);
     assert.equal(h.app.git.revParse(workspace_path), checkpoint.commit_sha);
@@ -433,7 +433,7 @@ test('M1-AT-011: resolutions RESUME and CANCEL after escalation', async () => {
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
 
     // RESUME: タスクは READY に戻り attempt リセット、Job は READY
-    let resolved = h.app.runner.resolve(job.id, { resolution: 'RESUME', note: 'try again', operator: 'TEST' });
+    let resolved = await h.app.runner.resolve(job.id, { resolution: 'RESUME', note: 'try again', operator: 'TEST' });
     assert.equal(resolved.status, 'READY');
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'READY');
     assert.equal(h.app.tasks.get(job.id, t1.id).attempt_count, 0);
@@ -442,7 +442,7 @@ test('M1-AT-011: resolutions RESUME and CANCEL after escalation', async () => {
     // 再実行 → 再びエスカレーション → CANCEL で Job 終了
     await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
-    resolved = h.app.runner.resolve(job.id, { resolution: 'CANCEL', note: 'give up', operator: 'TEST' });
+    resolved = await h.app.runner.resolve(job.id, { resolution: 'CANCEL', note: 'give up', operator: 'TEST' });
     assert.equal(resolved.status, 'CANCELLED');
     assert.equal(h.app.store.listInterventions(job.id).length, 2);
     assert.ok(h.app.store.listInterventions(job.id).every((row) => row.resolution));
@@ -501,7 +501,7 @@ test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');
     assert.ok(existsSync(join(workspace_path, 'src/greet.js')));
     // roll back to SEED (CP-0001), older than t1's CP-0002
-    h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'reset to seed', operator: 'TEST' });
+    await h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'reset to seed', operator: 'TEST' });
     // t1 must be reopened (its code was reset away), t2 readied, job READY
     assert.equal(h.app.jobs.get(job.id).status, 'READY');
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'PENDING');

@@ -64,6 +64,7 @@ function help(): void {
   process.stdout.write(`  command:run <job-id> <command-id>\n`);
   process.stdout.write(`  command:get <command-run-id>\n`);
   process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--note <text>]\n`);
+  process.stdout.write(`  rollback <job-id> <checkpoint-id> [--reason <text>]\n`);
   process.stdout.write(`  serve [--port <n>]\n`);
   process.stdout.write(`  template:hash <template-id>\n`);
   process.stdout.write(`  m1:demo\n`);
@@ -169,10 +170,18 @@ async function main(): Promise<void> {
         output(app.commands.get(required(positionals[0], 'command-run-id')));
         break;
       case 'job:resolve':
-        output(app.runner.resolve(required(positionals[0], 'job-id'), {
+        output(await app.runner.resolve(required(positionals[0], 'job-id'), {
           resolution: String(flags.resolution ?? ''),
           checkpointId: stringFlag(flags.checkpoint),
           note: stringFlag(flags.note)
+        }));
+        break;
+      case 'rollback':
+        output(await app.rollbacks.rollback({
+          jobId: required(positionals[0], 'job-id'),
+          checkpointId: required(positionals[1], 'checkpoint-id'),
+          actor: 'CLI',
+          reason: String(flags.reason ?? 'manual rollback')
         }));
         break;
       case 'template:hash': {

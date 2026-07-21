@@ -10,6 +10,7 @@ import { CommandRunner } from './commands/command-runner.js';
 import { BuildRunner } from './execution-plane/build-runner.js';
 import { WorkspaceLockService } from './workspace/workspace-lock.js';
 import { TemplateRegistry } from './workspace/template-registry.js';
+import { RollbackService } from './rollback/rollback-service.js';
 
 export function createApplication(options: any = {}): any {
   const config = loadConfig(options);
@@ -22,7 +23,8 @@ export function createApplication(options: any = {}): any {
   const tasks = new TaskService({ store, config, jobs });
   const commands = new CommandRunner({ store, config });
   const checkpoints = new CheckpointService({ store, config, jobs, git, tasks, workspaces, locks, commands });
-  const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces });
+  const rollbacks = new RollbackService({ store, config, jobs, git, locks, commands, workspaces });
+  const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces, rollbacks });
   return {
     config,
     store,
@@ -33,6 +35,7 @@ export function createApplication(options: any = {}): any {
     checkpoints,
     commands,
     runner,
+    rollbacks,
     locks,
     registry,
     close: () => store.close()

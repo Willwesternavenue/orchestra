@@ -58,7 +58,7 @@ export function createOrchestratorServer(app: any): any {
         if (sub === 'resume') return sendJson(res, 200, app.jobs.resume(jobId, body.reason, actor));
         if (sub === 'cancel') return sendJson(res, 200, app.jobs.cancel(jobId, body.reason, actor));
         if (sub === 'resolutions') {
-          return sendJson(res, 200, app.runner.resolve(jobId, {
+          return sendJson(res, 200, await app.runner.resolve(jobId, {
             resolution: body.resolution,
             checkpointId: body.checkpoint_id,
             note: body.note,

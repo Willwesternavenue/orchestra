@@ -546,3 +546,65 @@ test('M1.5 runner: checkpoint rejection during commit fails the task gracefully 
     assert.ok(types.includes('ROLLBACK_COMPLETED') || types.includes('ROLLBACK_STARTED'));
   } finally { h.close(); }
 });
+
+test('M1-AT-014〜017: full rollback restores tracked files, removes untracked, rebuilds fake DB, keeps protected paths', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    await h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');
+    const cp = h.app.store.getCheckpoint(job.id, 'CP-0002');
+
+    // 破壊: 追跡済み変更 + 未追跡(ネスト含む)+ fake DB 汚染
+    writeFileSync(join(ws.repository_path, 'src/greet.js'), 'broken\n');
+    mkdirSync(join(ws.repository_path, 'junk/nested'), { recursive: true });
+    writeFileSync(join(ws.repository_path, 'junk/nested/x.txt'), 'u');
+    writeFileSync(join(ws.repository_path, 'junk.txt'), 'u');
+    writeFileSync(join(ws.repository_path, '.orchestrator-test-db/schema-version.txt'), 'corrupted');
+
+    const run = await h.app.rollbacks.rollback({ jobId: job.id, checkpointId: 'CP-0002', taskId: t1.id, attempt: 'manual', actor: 'TEST', reason: 'M1 rollback acceptance test' });
+    assert.equal(run.status, 'COMPLETED');
+    assert.ok(run.removed_untracked.includes('junk.txt'));
+
+    assert.match(readFileSync(join(ws.repository_path, 'src/greet.js'), 'utf8'), /Hello/);
+    assert.ok(!existsSync(join(ws.repository_path, 'junk')));
+    assert.ok(existsSync(join(ws.repository_path, '.git')));
+    assert.equal(readFileSync(join(ws.repository_path, '.orchestrator-test-db/schema-version.txt'), 'utf8').trim(), 'm1-fake-db-v1');
+    assert.equal(h.app.git.revParse(ws.repository_path), cp.commit_sha);
+    assert.equal(h.app.git.statusEntries(ws.repository_path).filter((e) => e.path !== '.orchestrator-test-db' && !e.path.startsWith('.orchestrator-test-db/')).length, 0);
+    assert.equal(h.app.store.getWorkspaceByJob(job.id).status, 'READY');
+
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    for (const expected of ['ROLLBACK_STARTED', 'ROLLBACK_EVIDENCE_SAVED', 'UNTRACKED_FILES_REMOVED', 'TEST_DATABASE_RESET', 'ROLLBACK_COMPLETED']) {
+      assert.ok(types.includes(expected), `missing event ${expected}`);
+    }
+    assert.ok(existsSync(join(run.evidence_path, 'diff.patch')));
+    assert.ok(existsSync(join(run.evidence_path, 'untracked.txt')));
+    assert.ok(existsSync(join(run.evidence_path, 'meta.json')));
+  } finally { h.close(); }
+});
+
+test('M1-AT-018: rollback smoke failure is not treated as success (workspace BROKEN, job HIR)', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    // smoke を DENIED になる command に差し替え(rm_rf は policy 不在)
+    const snapPath = join(ws.workspace_root, '.orchestrator/template-manifest.snapshot.json');
+    const snap = JSON.parse(readFileSync(snapPath, 'utf8'));
+    snap.rollback_smoke_commands = ['rm_rf'];
+    writeFileSync(snapPath, JSON.stringify(snap));
+
+    await assert.rejects(
+      () => h.app.rollbacks.rollback({ jobId: job.id, checkpointId: 'CP-0001', actor: 'TEST', reason: 'smoke failure test' }),
+      (e) => e.code === 'ROLLBACK_VALIDATION_FAILED'
+    );
+    assert.equal(h.app.store.getWorkspaceByJob(job.id).status, 'BROKEN');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('ROLLBACK_VALIDATION_FAILED'));
+    assert.equal(h.app.store.listRollbackRuns(job.id).at(-1).status, 'VALIDATION_FAILED');
+  } finally { h.close(); }
+});
