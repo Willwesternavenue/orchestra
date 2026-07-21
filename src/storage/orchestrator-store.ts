@@ -411,6 +411,10 @@ export class OrchestratorStore {
     this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
   }
 
+  deleteJobCheckpoints(jobId: string): void {
+    this.db.prepare('DELETE FROM checkpoints WHERE job_id = ?').run(jobId);
+  }
+
   updateWorkspace(update: any, event?: any): any {
     return this.database.transaction(() => {
       const result = this.db.prepare(`

@@ -270,3 +270,29 @@ test('M1-AT-019: two real processes cannot hold the same workspace lock', async 
     locks.release(lock.id);
   } finally { h.close(); }
 });
+
+test('M1.5 workspace: post-rename failure leaves no orphan workspace/record/checkpoint', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    h.app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'TEST' });
+    h.app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'TEST' });
+
+    // inject a failure at the first post-rename DB step (insertCheckpoint)
+    const original = h.app.store.insertCheckpoint.bind(h.app.store);
+    let failOnce = true;
+    h.app.store.insertCheckpoint = (...args) => {
+      if (failOnce) { failOnce = false; throw new Error('injected post-rename failure'); }
+      return original(...args);
+    };
+
+    await assert.rejects(() => h.app.workspaces.prepare(job.id, 'TEST'), /injected post-rename failure/);
+    h.app.store.insertCheckpoint = original;
+
+    // compensation must leave clean state
+    assert.equal(h.app.store.getWorkspaceByJob(job.id), null);
+    assert.ok(!existsSync(h.app.workspaces.workspaceRootFor(job.id)));
+    assert.equal(h.app.store.listCheckpoints(job.id).length, 0);
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+  } finally { h.close(); }
+});

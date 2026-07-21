@@ -59,7 +59,12 @@ export class WorkspaceManager {
         issues.push(`git validation failed: ${(error as Error).message}`);
       }
       const job = this.jobs.get(jobId);
-      if (job.branch_name && job.branch_name !== record.branch_name) issues.push('job/workspace branch mismatch');
+      if (!job.branch_name || job.branch_name !== record.branch_name) issues.push('job branch not set to workspace branch');
+      const baseline = this.store.listCheckpoints(jobId).find(
+        (c: any) => c.type === 'TEMPLATE_BASELINE' && c.status === 'VALID'
+      );
+      if (!baseline) issues.push('baseline checkpoint missing');
+      else if (baseline.commit_sha !== record.baseline_commit_sha) issues.push('baseline checkpoint commit mismatch');
     }
     return { valid: issues.length === 0, issues };
   }
@@ -99,14 +104,16 @@ export class WorkspaceManager {
     const job = this.jobs.get(jobId);
     const safeId = safeJobId(jobId);
     const finalRoot = this.workspaceRootFor(jobId);
+    // doPrepare is only reached when the workspace is NOT valid-and-READY
+    // (prepare() early-returns otherwise), so any existing record/dir here is
+    // stale — clean record + its checkpoints + the directory before rebuilding.
+    const stale = this.store.getWorkspaceByJob(jobId);
+    if (stale) {
+      this.store.deleteJobCheckpoints(jobId);
+      this.store.deleteWorkspace(stale.id);
+    }
     if (existsSync(finalRoot)) {
-      const stale = this.store.getWorkspaceByJob(jobId);
-      if (stale && stale.status !== 'READY') {
-        this.store.deleteWorkspace(stale.id);
-        rmSync(finalRoot, { recursive: true, force: true });
-      } else if (!stale) {
-        throw new OrchestratorError('WORKSPACE_ALREADY_EXISTS', `Workspace directory exists without record: ${finalRoot}`);
-      }
+      rmSync(finalRoot, { recursive: true, force: true });
     }
 
     const pkg = this.registry.load(job.template_id);
@@ -119,6 +126,8 @@ export class WorkspaceManager {
 
     const tmpRoot = join(this.config.storage.home_path, this.config.workspace?.temporary_dir ?? 'tmp', `workspace-${randomUUID()}`);
     const tmpRepo = join(tmpRoot, 'repo');
+    let renamed = false;
+    let insertedWorkspaceId: string | null = null;
     try {
       mkdirSync(tmpRepo, { recursive: true });
       cpSync(pkg.repositoryPath, tmpRepo, { recursive: true });
@@ -150,6 +159,7 @@ export class WorkspaceManager {
 
       mkdirSync(join(this.config.storage.home_path, this.config.workspace?.root_dir ?? 'workspaces'), { recursive: true });
       renameSync(tmpRoot, finalRoot);
+      renamed = true;
 
       const record = this.store.insertWorkspace({
         id: workspaceId, job_id: jobId, status: 'READY',
@@ -162,6 +172,7 @@ export class WorkspaceManager {
         id: `EVT-${randomUUID()}`, job_id: jobId, type: 'WORKSPACE_CREATED', actor, timestamp: now(),
         metadata: { workspace_id: workspaceId, branch, template_id: pkg.templateId }
       });
+      insertedWorkspaceId = workspaceId;
 
       const checkpointId = `CP-${String(this.store.nextCheckpointSeq(jobId)).padStart(4, '0')}`;
       this.store.insertCheckpoint({
@@ -180,6 +191,13 @@ export class WorkspaceManager {
       return record;
     } catch (error) {
       if (existsSync(tmpRoot)) rmSync(tmpRoot, { recursive: true, force: true });
+      if (renamed) {
+        if (insertedWorkspaceId) {
+          this.store.deleteJobCheckpoints(jobId);
+          this.store.deleteWorkspace(insertedWorkspaceId);
+        }
+        if (existsSync(finalRoot)) rmSync(finalRoot, { recursive: true, force: true });
+      }
       throw error;
     }
   }
