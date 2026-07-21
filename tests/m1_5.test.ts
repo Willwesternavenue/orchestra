@@ -11,6 +11,7 @@ import { safeJobId, assertSafeRelativePath, assertInsideRoot, assertRegularEntry
 import { OrchestratorError } from '../src/domain/errors.js';
 import { prepareReadyWorkspace } from './helpers.js';
 import { loadCommandPolicy, resolveCommand } from '../src/commands/command-policy.js';
+import { parsePorcelain } from '../src/git/git-status-parser.js';
 import { runProcess } from '../src/commands/process-controller.js';
 import { CommandLogWriter } from '../src/commands/log-writer.js';
 
@@ -467,4 +468,57 @@ test('M1.5 filesystem-test-db: provision, mutate, reset restores deterministic s
 
     assert.throws(() => createDatabaseAdapter('postgres'), (e) => e.code === 'ROLLBACK_DB_RESET_FAILED');
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('M1.5 status parser: plain, rename, and quoted paths', () => {
+  const entries = parsePorcelain([
+    ' M src/a.js',
+    '?? junk.txt',
+    'R  old.js -> new.js',
+    '?? "sp ace.txt"',
+    'R  "old dir/o.js" -> "new dir/n.js"'
+  ].join('\n'));
+  assert.deepEqual(entries[0], { x: ' ', y: 'M', path: 'src/a.js', origPath: null });
+  assert.deepEqual(entries[2], { x: 'R', y: ' ', path: 'new.js', origPath: 'old.js' });
+  assert.equal(entries[3].path, 'sp ace.txt');
+  assert.equal(entries[4].origPath, 'old dir/o.js');
+  assert.equal(entries[4].path, 'new dir/n.js');
+});
+
+test('M1-AT-013(詳細仕様): dirty worktree / duplicate commit / smoke failure reject checkpoint creation', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+
+    // dirty tree → 拒否
+    writeFileSync(join(ws.repository_path, 'src/dirty.js'), 'x');
+    await assert.rejects(
+      () => h.app.checkpoints.create({ jobId: job.id, taskId: null, type: 'TASK_GREEN', actor: 'TEST' }),
+      (e) => e.code === 'CHECKPOINT_DIRTY_WORKTREE'
+    );
+    rmSync(join(ws.repository_path, 'src/dirty.js'));
+
+    // 同一 commit の重複 → 拒否(baseline CP-0001 が同じ HEAD を指している)
+    await assert.rejects(
+      () => h.app.checkpoints.create({ jobId: job.id, taskId: null, type: 'TASK_GREEN', actor: 'TEST' }),
+      (e) => e.code === 'CHECKPOINT_INVALID'
+    );
+
+    // smoke 失敗 → 拒否(snapshot の smoke を存在しない command へ差し替え)
+    const snapPath = join(ws.workspace_root, '.orchestrator/template-manifest.snapshot.json');
+    const snap = JSON.parse(readFileSync(snapPath, 'utf8'));
+    snap.rollback_smoke_commands = ['no_such_command'];
+    writeFileSync(snapPath, JSON.stringify(snap));
+    // HEAD を進めて重複条件を回避
+    writeFileSync(join(ws.repository_path, 'src/next.js'), 'export const x = 1;\n');
+    h.app.git.add(ws.repository_path, ['src/next.js']);
+    h.app.git.commit(ws.repository_path, 'test: advance head');
+    await assert.rejects(
+      () => h.app.checkpoints.create({ jobId: job.id, taskId: null, type: 'TASK_GREEN', actor: 'TEST' }),
+      (e) => e.code === 'CHECKPOINT_SMOKE_FAILED'
+    );
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('CHECKPOINT_REJECTED'));
+  } finally { h.close(); }
 });

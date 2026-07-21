@@ -73,13 +73,19 @@ export class BuildRunner {
 
       if (!failure) {
         this.tasks.setStatus(jobId, task.id, 'PASSED', { actor, metadata: { attempt } });
-        this.checkpoints.commitTask(jobId, task.id, actor);
-        this.jobs.transition(jobId, 'TASK_COMMITTED', { actor, reason: `${task.id} committed` });
-        completed.push(task.id);
-        continue;
+        try {
+          await this.checkpoints.commitTask(jobId, task.id, actor);
+          this.jobs.transition(jobId, 'TASK_COMMITTED', { actor, reason: `${task.id} committed` });
+          completed.push(task.id);
+          continue;
+        } catch (error) {
+          failure = { command_id: '<checkpoint>', status: 'CHECKPOINT_REJECTED', error_code: (error as any).code ?? 'CHECKPOINT_INVALID' };
+          this.tasks.setStatus(jobId, task.id, 'FAILED', { actor, metadata: { attempt, ...failure } });
+          // 以降は通常の失敗処理(rollback → retry/escalate)へ続落させる
+        }
+      } else {
+        this.tasks.setStatus(jobId, task.id, 'FAILED', { actor, metadata: { attempt, ...failure } });
       }
-
-      this.tasks.setStatus(jobId, task.id, 'FAILED', { actor, metadata: { attempt, ...failure } });
       const checkpoint = this.store.latestCheckpoint(jobId);
       this.checkpoints.rollback(jobId, {
         taskId: task.id, checkpointId: checkpoint.checkpoint_id,

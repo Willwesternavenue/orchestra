@@ -1,5 +1,8 @@
 // @ts-nocheck
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { OrchestratorError } from '../domain/errors.js';
+import { parsePorcelain } from './git-status-parser.js';
 
 const CANDIDATE_BINARIES = ['git', '/opt/homebrew/bin/git', '/usr/local/bin/git'];
 let cachedBinary: string | null = null;
@@ -91,6 +94,23 @@ export class GitRunner {
 
   statusPorcelain(cwd: string): string[] {
     return this.run(cwd, ['status', '--porcelain']).stdout.split('\n').filter((line) => line.trim() !== '');
+  }
+
+  statusEntries(cwd: string): any[] {
+    return parsePorcelain(this.run(cwd, ['status', '--porcelain']).stdout);
+  }
+
+  assertCommitState(cwd: string, expectedBranch: string): void {
+    const branch = this.run(cwd, ['branch', '--show-current']).stdout.trim();
+    if (branch === '') throw new OrchestratorError('GIT_DIRTY', 'Repository is in detached HEAD state');
+    if (branch !== expectedBranch) throw new OrchestratorError('GIT_WRONG_BRANCH', `Expected branch ${expectedBranch}, found ${branch}`);
+    const gitDir = this.run(cwd, ['rev-parse', '--git-dir']).stdout.trim();
+    const absGitDir = gitDir.startsWith('/') ? gitDir : `${cwd}/${gitDir}`;
+    for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply']) {
+      if (existsSync(`${absGitDir}/${marker}`)) {
+        throw new OrchestratorError('GIT_DIRTY', `Repository has an in-progress operation: ${marker}`);
+      }
+    }
   }
 
   diffHead(cwd: string): string {

@@ -328,6 +328,12 @@ export class OrchestratorStore {
     return Number(this.db.prepare('SELECT COUNT(*) AS count FROM checkpoints WHERE job_id = ?').get(jobId).count) + 1;
   }
 
+  findValidCheckpointByCommit(jobId: string, commitSha: string): any {
+    return mapCheckpoint(this.db.prepare(
+      "SELECT * FROM checkpoints WHERE job_id = ? AND commit_sha = ? AND status = 'VALID'"
+    ).get(jobId, commitSha));
+  }
+
   updateJobGitInfo(update: any, event?: any): any {
     return this.database.transaction(() => {
       const result = this.db.prepare(`

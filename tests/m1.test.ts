@@ -284,13 +284,13 @@ test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; ro
     // diff なしで PASSED → commit は拒否される
     h.app.tasks.setStatus(job.id, t1.id, 'VERIFYING', { actor: 'TEST' });
     h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
-    assert.throws(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /no changes to commit/);
+    await assert.rejects(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /no changes to commit/);
 
     // フィクスチャ適用後は commit 成功
     h.app.tasks.applyFixture(job.id, t1.id, workspace_path, 'TEST');
-    const checkpoint = h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    const checkpoint = await h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
     assert.equal(checkpoint.checkpoint_id, 'CP-0002');
-    assert.equal(checkpoint.gate_status, 'TASK_GREEN');
+    assert.equal(checkpoint.type, 'TASK_GREEN');
     const committedTask = h.app.tasks.get(job.id, t1.id);
     assert.equal(committedTask.status, 'COMMITTED');
     assert.equal(committedTask.checkpoint_id, 'CP-0002');
@@ -328,7 +328,7 @@ test('M1-AT-004: out-of-scope changes are rejected at commit', async () => {
     h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
 
     writeFileSync(join(workspace_path, 'rogue.txt'), 'outside scope\n');
-    assert.throws(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /outside allowed write scope/);
+    await assert.rejects(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /outside allowed write scope/);
   } finally { h.close(); }
 });
 
@@ -345,7 +345,10 @@ test('M1 checkpoint: staged rename commits both paths and leaves workspace clean
 
     // テンプレート由来の追跡ファイルを rename して staged R 行を作る
     h.app.git.run(workspace_path, ['mv', 'src/index.js', 'src/renamed.js']);
-    const checkpoint = h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    // rename と整合させて import 先を追従させる(smoke: verify_tests が通るように)
+    const indexTestPath = join(workspace_path, 'tests/index.test.js');
+    writeFileSync(indexTestPath, readFileSync(indexTestPath, 'utf8').replace('../src/index.js', '../src/renamed.js'));
+    const checkpoint = await h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
     assert.equal(h.app.git.statusPorcelain(workspace_path).length, 0);
     assert.equal(h.app.git.revParse(workspace_path), checkpoint.commit_sha);
     assert.ok(!existsSync(join(workspace_path, 'src/index.js')));
