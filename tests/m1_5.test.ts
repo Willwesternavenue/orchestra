@@ -437,3 +437,34 @@ test('H6: child commands receive allowlist env only (host env not inherited)', a
     h.close();
   }
 });
+
+test('M1.5 filesystem-test-db: provision, mutate, reset restores deterministic state (M1-AT-017 前段)', async () => {
+  const { createDatabaseAdapter } = await import('../src/database-adapters/test-database-adapter.js');
+  const repo = mkdtempSync(join(tmpdir(), 'fdb-'));
+  try {
+    mkdirSync(join(repo, 'migrations'), { recursive: true });
+    writeFileSync(join(repo, 'migrations/001_initial.json'), JSON.stringify({ id: '001_initial', schema_version: 'm1-fake-db-v1', seed: { rows: [1, 2] } }));
+    const adapter = createDatabaseAdapter('filesystem-test-db');
+    const ctx = { repositoryPath: repo };
+
+    const state = await adapter.provision(ctx);
+    assert.equal(state.schemaVersion, 'm1-fake-db-v1');
+    assert.deepEqual(state.appliedMigrations, ['001_initial']);
+    assert.equal(await adapter.currentSchemaVersion(ctx), 'm1-fake-db-v1');
+
+    // 状態を汚す
+    writeFileSync(join(repo, '.orchestrator-test-db/schema-version.txt'), 'corrupted');
+    writeFileSync(join(repo, '.orchestrator-test-db/data.json'), '{"rows":[999]}');
+    assert.equal(await adapter.currentSchemaVersion(ctx), 'corrupted');
+
+    const restored = await adapter.resetFromMigrations(ctx, 'abc123');
+    assert.equal(restored.schemaVersion, 'm1-fake-db-v1');
+    assert.deepEqual(JSON.parse(readFileSync(join(repo, '.orchestrator-test-db/data.json'), 'utf8')), { rows: [1, 2] });
+
+    await adapter.destroy(ctx);
+    assert.ok(!existsSync(join(repo, '.orchestrator-test-db')));
+    assert.equal(await adapter.currentSchemaVersion(ctx), null);
+
+    assert.throws(() => createDatabaseAdapter('postgres'), (e) => e.code === 'ROLLBACK_DB_RESET_FAILED');
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
