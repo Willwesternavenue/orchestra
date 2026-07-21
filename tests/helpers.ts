@@ -24,7 +24,8 @@ export function writeTemplatePackage(root, templateId, { forbiddenFile = null, b
       verify_tests: { executable: 'node', fixed_args: ['--test', 'tests/*.test.js'], allow_extra_args: false, timeout_seconds: 120, network: false, mutates_files: false },
       hang: { executable: 'node', fixed_args: ['--eval', 'setInterval(() => {}, 1000)'], allow_extra_args: false, timeout_seconds: 1, network: false, mutates_files: false },
       dump_env: { executable: 'node', fixed_args: ['--eval', 'console.log(JSON.stringify(Object.keys(process.env).sort()))'], allow_extra_args: false, timeout_seconds: 30, network: false, mutates_files: false },
-      net_cmd: { executable: 'node', fixed_args: ['--version'], allow_extra_args: false, timeout_seconds: 30, network: true, mutates_files: false }
+      net_cmd: { executable: 'node', fixed_args: ['--version'], allow_extra_args: false, timeout_seconds: 30, network: true, mutates_files: false },
+      bad_exec: { executable: 'definitely-not-allowed-xyz', fixed_args: [], allow_extra_args: false, timeout_seconds: 30, network: false, mutates_files: false }
     }
   }, null, 2));
   const hash = badHash ? 'deadbeef' : computeTemplateHash(join(base, 'repository'), '1.0.0');

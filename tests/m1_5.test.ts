@@ -392,6 +392,20 @@ test('M1-AT-008/009/011: command runner runs allowed id, denies unknown/network,
   } finally { h.close(); }
 });
 
+test('M1.5 command runner never throws: non-allowlisted executable returns DENIED', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    let result;
+    await assert.doesNotReject(async () => { result = await h.app.commands.run({ jobId: job.id, workspace: ws, commandId: 'bad_exec', actor: 'TEST' }); });
+    assert.equal(result.status, 'DENIED');
+    assert.equal(result.error_code, 'COMMAND_NOT_ALLOWED');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('TOOL_CALL_DENIED'));
+  } finally { h.close(); }
+});
+
 test('M1-AT-010: command timeout terminates the process group', async () => {
   const h = harness();
   try {

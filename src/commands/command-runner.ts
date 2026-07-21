@@ -102,7 +102,21 @@ export class CommandRunner {
       });
     }
 
-    const executable = this.resolveExecutable(definition.executable);
+    let executable: { path: string; version: string };
+    try {
+      executable = this.resolveExecutable(definition.executable);
+    } catch (error) {
+      const code = (error && (error as any).code) ? (error as any).code : 'COMMAND_NOT_ALLOWED';
+      this.event(jobId, 'TOOL_CALL_DENIED', actor, { command_id: commandId, error_code: code });
+      return this.store.insertCommandRun({
+        id, job_id: jobId, workspace_id: workspace.id, command_id: commandId,
+        executable_path: null, args_json: JSON.stringify([]), cwd: null,
+        status: 'DENIED', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
+        stdout_path: null, stderr_path: null, stdout_bytes: null, stderr_bytes: null,
+        started_at: now(), ended_at: now(), duration_ms: 0,
+        error_code: code
+      });
+    }
     this.event(jobId, 'TOOL_CALL_ALLOWED', actor, {
       command_id: commandId, executable_path: executable.path, executable_version: executable.version, reason: request.reason ?? null
     });
@@ -177,6 +191,18 @@ export class CommandRunner {
         command_run_id: id, command_id: commandId, status, exit_code: outcome.exit_code,
         duration_ms: outcome.duration_ms, stdout_bytes: logs.stdout_bytes, stderr_bytes: logs.stderr_bytes,
         stdout_excerpt: excerpt(logs.stdout_path), stderr_excerpt: excerpt(logs.stderr_path)
+      });
+      return this.store.getCommandRun(id);
+    } catch (error) {
+      try { await writer.close(); } catch { /* ignore */ }
+      this.store.updateCommandRun({
+        id, status: 'FAILED', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
+        stdout_bytes: null, stderr_bytes: null, ended_at: now(),
+        duration_ms: 0, error_code: 'COMMAND_FAILED'
+      });
+      this.event(jobId, 'COMMAND_FAILED', actor, {
+        command_run_id: id, command_id: commandId, status: 'FAILED',
+        error_code: 'COMMAND_FAILED', error: (error as Error).message
       });
       return this.store.getCommandRun(id);
     } finally {
