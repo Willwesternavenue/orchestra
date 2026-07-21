@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { createApplication } from '../src/app.js';
 import { harness } from './m1.test.js';
 import { safeJobId, assertSafeRelativePath, assertInsideRoot, assertRegularEntry } from '../src/workspace/path-safety.js';
@@ -156,4 +157,66 @@ test('M1.5 template: hash is deterministic and content-sensitive (§7.4)', async
     writeFileSync(join(base, 'repository/src/index.js'), 'export function add(a, b) {\n  return a + b + 0;\n}\n');
     assert.notEqual(computeTemplateHash(join(base, 'repository'), '1.0.0'), h1);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('M1.5 lock: acquire/deny/release, orphan recovery (M1-AT-019 in-process part)', async () => {
+  const { WorkspaceLockService } = await import('../src/workspace/workspace-lock.js');
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const locks = new WorkspaceLockService(h.app.store, h.app.config);
+    const lock = locks.acquire(job.id, 'WORKSPACE_PREPARE');
+    assert.match(lock.id, /^LOCK-/);
+
+    const second = new WorkspaceLockService(h.app.store, h.app.config, { instanceId: 'OTHER' });
+    assert.throws(() => second.acquire(job.id, 'WORKSPACE_PREPARE'), (e) => e.code === 'WORKSPACE_LOCKED');
+
+    locks.release(lock.id);
+    assert.doesNotThrow(() => second.acquire(job.id, 'COMMAND_RUN'));
+    second.release(h.app.store.getLockByJob(job.id).id);
+
+    // Orphan: 死んだ pid + 期限切れ + heartbeat 停止 → 回収して取得成功
+    const past = new Date(Date.now() - 3600_000).toISOString();
+    h.app.store.insertLockRow({
+      id: 'LOCK-ORPHAN', job_id: job.id, workspace_id: null,
+      owner_process_id: 999999, owner_instance_id: 'DEAD-INSTANCE',
+      operation: 'COMMAND_RUN', acquired_at: past, heartbeat_at: past, expires_at: past
+    });
+    const recovered = locks.acquire(job.id, 'WORKSPACE_PREPARE');
+    assert.notEqual(recovered.id, 'LOCK-ORPHAN');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('ORPHAN_LOCK_DETECTED'));
+    assert.ok(types.includes('WORKSPACE_LOCK_ACQUIRED'));
+    assert.ok(types.includes('WORKSPACE_LOCK_DENIED'));
+    locks.release(recovered.id);
+  } finally { h.close(); }
+});
+
+test('M1-AT-019: two real processes cannot hold the same workspace lock', async () => {
+  const { WorkspaceLockService } = await import('../src/workspace/workspace-lock.js');
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const locks = new WorkspaceLockService(h.app.store, h.app.config);
+    const lock = locks.acquire(job.id, 'WORKSPACE_PREPARE');
+
+    // 別プロセスから同じ DB に対して取得を試みる
+    const script = `
+      import { OrchestratorStore } from '${process.cwd()}/dist/src/storage/orchestrator-store.js';
+      import { WorkspaceLockService } from '${process.cwd()}/dist/src/workspace/workspace-lock.js';
+      const store = new OrchestratorStore(process.argv[1]);
+      const locks = new WorkspaceLockService(store, { locks: { ttl_seconds: 60, heartbeat_seconds: 10 } });
+      try {
+        locks.acquire(process.argv[2], 'WORKSPACE_PREPARE');
+        console.log(JSON.stringify({ acquired: true }));
+      } catch (error) {
+        console.log(JSON.stringify({ acquired: false, code: error.code }));
+      } finally { store.close(); }
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, h.app.config.storage.database_path, job.id], { encoding: 'utf8' });
+    const parsed = JSON.parse(result.stdout.trim().split('\n').pop());
+    assert.equal(parsed.acquired, false);
+    assert.equal(parsed.code, 'WORKSPACE_LOCKED');
+    locks.release(lock.id);
+  } finally { h.close(); }
 });

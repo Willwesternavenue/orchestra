@@ -8,6 +8,7 @@ import { TaskService } from './tasks/task-service.js';
 import { CheckpointService } from './git/checkpoint-service.js';
 import { CommandRunner } from './commands/command-runner.js';
 import { BuildRunner } from './execution-plane/build-runner.js';
+import { WorkspaceLockService } from './workspace/workspace-lock.js';
 
 export function createApplication(options: any = {}): any {
   const config = loadConfig(options);
@@ -19,6 +20,7 @@ export function createApplication(options: any = {}): any {
   const checkpoints = new CheckpointService({ store, config, jobs, git, tasks, workspaces });
   const commands = new CommandRunner(store, config);
   const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces });
+  const locks = new WorkspaceLockService(store, config);
   return {
     config,
     store,
@@ -29,6 +31,7 @@ export function createApplication(options: any = {}): any {
     checkpoints,
     commands,
     runner,
+    locks,
     close: () => store.close()
   };
 }

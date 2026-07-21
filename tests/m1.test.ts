@@ -32,7 +32,8 @@ export function harness() {
       usd_jpy_rate: 160,
       rate_source: 'test-config'
     },
-    git: { binary: 'git' }
+    git: { binary: 'git' },
+    locks: { ttl_seconds: 60, heartbeat_seconds: 10 }
   }, null, 2));
 
   // M1 サンプルテンプレート(パッケージ形式で生成)
