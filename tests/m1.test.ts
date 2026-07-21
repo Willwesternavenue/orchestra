@@ -167,6 +167,7 @@ test('M1 task state machine allows spec transitions and rejects others', () => {
   assert.ok(canTaskTransition('VERIFYING', 'PASSED'));
   assert.ok(canTaskTransition('VERIFYING', 'FAILED'));
   assert.ok(canTaskTransition('PASSED', 'COMMITTED'));
+  assert.ok(canTaskTransition('PASSED', 'FAILED'));
   assert.ok(canTaskTransition('FAILED', 'READY'));
   assert.ok(canTaskTransition('FAILED', 'ESCALATED'));
   assert.ok(canTaskTransition('ESCALATED', 'READY'));

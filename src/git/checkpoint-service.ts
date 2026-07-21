@@ -39,7 +39,11 @@ export class CheckpointService {
         throw new OrchestratorError(code, message);
       };
 
-      this.git.assertCommitState(workspace.repository_path, workspace.branch_name);
+      try {
+        this.git.assertCommitState(workspace.repository_path, workspace.branch_name);
+      } catch (error) {
+        reject((error && (error as any).code) ? (error as any).code : 'CHECKPOINT_INVALID', (error as Error).message);
+      }
       const sha = this.git.revParse(workspace.repository_path);
       if (this.git.statusEntries(workspace.repository_path).length > 0) {
         reject('CHECKPOINT_DIRTY_WORKTREE', 'Working tree must be clean (no changes, no untracked files)');

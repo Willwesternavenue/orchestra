@@ -522,3 +522,27 @@ test('M1-AT-013(詳細仕様): dirty worktree / duplicate commit / smoke failure
     assert.ok(types.includes('CHECKPOINT_REJECTED'));
   } finally { h.close(); }
 });
+
+test('M1.5 runner: checkpoint rejection during commit fails the task gracefully (no crash)', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST', maxAttempts: 1 });
+
+    // Force the checkpoint step to reject like a real §13.5 failure (e.g. smoke fail)
+    const { OrchestratorError } = await import('../src/domain/errors.js');
+    const originalCommit = h.app.checkpoints.commitTask.bind(h.app.checkpoints);
+    h.app.checkpoints.commitTask = async () => { throw new OrchestratorError('CHECKPOINT_SMOKE_FAILED', 'injected checkpoint rejection'); };
+
+    let result;
+    await assert.doesNotReject(async () => { result = await h.app.runner.runJob(job.id, 'TEST'); });
+    h.app.checkpoints.commitTask = originalCommit;
+
+    // task should have gone PASSED -> FAILED -> (rollback) -> ESCALATED (maxAttempts 1), job at HIR
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'ESCALATED');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('ROLLBACK_COMPLETED') || types.includes('ROLLBACK_STARTED'));
+  } finally { h.close(); }
+});
