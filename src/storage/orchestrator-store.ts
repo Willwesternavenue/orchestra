@@ -407,6 +407,10 @@ export class OrchestratorStore {
     return mapWorkspace(this.db.prepare('SELECT * FROM workspaces WHERE job_id = ?').get(jobId));
   }
 
+  deleteWorkspace(id: string): void {
+    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+  }
+
   updateWorkspace(update: any, event?: any): any {
     return this.database.transaction(() => {
       const result = this.db.prepare(`

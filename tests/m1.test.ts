@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApplication } from '../src/app.js';
-import { writeTemplatePackage } from './helpers.js';
+import { writeTemplatePackage, prepareReadyWorkspace } from './helpers.js';
 import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
 import { matchesAny, matchesGlob } from '../src/domain/glob.js';
 import { GitRunner, resolveGitBinary } from '../src/git/git-runner.js';
@@ -32,8 +32,9 @@ export function harness() {
       usd_jpy_rate: 160,
       rate_source: 'test-config'
     },
-    git: { binary: 'git' },
-    locks: { ttl_seconds: 60, heartbeat_seconds: 10 }
+    git: { binary: 'git', user_name: 'Orchestrator Bot', user_email: 'orchestrator@local.invalid' },
+    locks: { ttl_seconds: 60, heartbeat_seconds: 10 },
+    workspace: { root_dir: 'workspaces', temporary_dir: 'tmp', retention_days: 14 }
   }, null, 2));
 
   // M1 サンプルテンプレート(パッケージ形式で生成)
@@ -250,38 +251,11 @@ test('M1-AT-005/006: command allowlist denial and timeout enforcement', () => {
   } finally { h.close(); }
 });
 
-test('M1-AT-001: workspace created from template with branch, tag, and SEED checkpoint', () => {
+test('M1 task service: fixture task creation, ordering, and scope-checked apply', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { job: updated, workspace_path } = h.app.workspaces.create(job.id, 'TEST');
-
-    assert.equal(updated.status, 'READY');
-    assert.equal(updated.branch_name, `build/${job.id}`);
-    assert.match(updated.current_commit, /^[0-9a-f]{40}$/);
-    assert.ok(existsSync(join(workspace_path, 'package.json')));
-    assert.ok(existsSync(join(workspace_path, 'src/index.js')));
-    assert.ok(existsSync(join(workspace_path, '.git')));
-
-    const checkpoints = h.app.store.listCheckpoints(job.id);
-    assert.equal(checkpoints.length, 1);
-    assert.equal(checkpoints[0].checkpoint_id, 'CP-0001');
-    assert.equal(checkpoints[0].gate_status, 'SEED');
-    assert.equal(checkpoints[0].commit_sha, updated.current_commit);
-
-    const types = h.app.jobs.events(job.id).map((event) => event.type);
-    assert.ok(types.includes('WORKSPACE_CREATED'));
-    assert.ok(types.includes('CHECKPOINT_CREATED'));
-
-    assert.throws(() => h.app.workspaces.create(job.id, 'TEST'), /already exists|cannot be created/);
-  } finally { h.close(); }
-});
-
-test('M1 task service: fixture task creation, ordering, and scope-checked apply', () => {
-  const h = harness();
-  try {
-    const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
 
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     assert.equal(t1.id, 'TASK-001');
@@ -333,11 +307,11 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
   } finally { h.close(); }
 });
 
-test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; rollback restores state', () => {
+test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; rollback restores state', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
 
     h.app.tasks.nextRunnable(job.id);
@@ -378,11 +352,11 @@ test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; ro
   } finally { h.close(); }
 });
 
-test('M1-AT-004: out-of-scope changes are rejected at commit', () => {
+test('M1-AT-004: out-of-scope changes are rejected at commit', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     h.app.tasks.nextRunnable(job.id);
     h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
@@ -394,11 +368,11 @@ test('M1-AT-004: out-of-scope changes are rejected at commit', () => {
   } finally { h.close(); }
 });
 
-test('M1 checkpoint: staged rename commits both paths and leaves workspace clean', () => {
+test('M1 checkpoint: staged rename commits both paths and leaves workspace clean', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     h.app.tasks.nextRunnable(job.id);
     h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
@@ -415,11 +389,11 @@ test('M1 checkpoint: staged rename commits both paths and leaves workspace clean
   } finally { h.close(); }
 });
 
-test('M1-AT-008: runner completes multi-task job autonomously in dependency order', () => {
+test('M1-AT-008: runner completes multi-task job autonomously in dependency order', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    h.app.workspaces.create(job.id, 'TEST');
+    await prepareReadyWorkspace(h, job.id);
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-farewell.json'), {
       actor: 'TEST', dependencies: [t1.id]
@@ -437,11 +411,11 @@ test('M1-AT-008: runner completes multi-task job autonomously in dependency orde
   } finally { h.close(); }
 });
 
-test('M1-AT-009: failing task rolls back, retries, then escalates to human intervention', () => {
+test('M1-AT-009: failing task rolls back, retries, then escalates to human intervention', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
       actor: 'TEST', maxAttempts: 2
     });
@@ -465,11 +439,11 @@ test('M1-AT-009: failing task rolls back, retries, then escalates to human inter
   } finally { h.close(); }
 });
 
-test('M1-AT-010: paused job does not execute tasks', () => {
+test('M1-AT-010: paused job does not execute tasks', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    h.app.workspaces.create(job.id, 'TEST');
+    await prepareReadyWorkspace(h, job.id);
     h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     h.app.jobs.pause(job.id, 'operator hold', 'TEST');
 
@@ -479,11 +453,11 @@ test('M1-AT-010: paused job does not execute tasks', () => {
   } finally { h.close(); }
 });
 
-test('M1-AT-011: resolutions RESUME and CANCEL after escalation', () => {
+test('M1-AT-011: resolutions RESUME and CANCEL after escalation', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    h.app.workspaces.create(job.id, 'TEST');
+    await prepareReadyWorkspace(h, job.id);
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
       actor: 'TEST', maxAttempts: 1
     });
@@ -507,10 +481,10 @@ test('M1-AT-011: resolutions RESUME and CANCEL after escalation', () => {
   } finally { h.close(); }
 });
 
-test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen', () => {
+test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen', async () => {
   const h = harness();
   const job = h.app.jobs.create(h.request());
-  h.app.workspaces.create(job.id, 'TEST');
+  await prepareReadyWorkspace(h, job.id);
   h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
     actor: 'TEST', maxAttempts: 1
   });
@@ -530,11 +504,11 @@ test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen',
   }
 });
 
-test('M1 security: nested .env path is rejected by applyFixture even with permissive globs', () => {
+test('M1 security: nested .env path is rejected by applyFixture even with permissive globs', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     writeFileSync(join(h.root, 'examples/m1-fixtures/fixture-nested-env.json'), JSON.stringify({
       fixture_version: '0.1', title: 'nested env',
       files: [{ path: 'config/.env', content: 'SECRET=x' }],
@@ -546,11 +520,11 @@ test('M1 security: nested .env path is rejected by applyFixture even with permis
   } finally { h.close(); }
 });
 
-test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint', () => {
+test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), { actor: 'TEST', dependencies: [t1.id], maxAttempts: 1 });
     h.app.runner.runJob(job.id, 'TEST');

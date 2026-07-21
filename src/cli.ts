@@ -53,7 +53,10 @@ function help(): void {
   process.stdout.write(`  job:resume <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:cancel <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:events <job-id>\n`);
-  process.stdout.write(`  workspace:create <job-id>\n`);
+  process.stdout.write(`  job:validate <job-id>\n`);
+  process.stdout.write(`  workspace:prepare <job-id>\n`);
+  process.stdout.write(`  workspace:get <job-id>\n`);
+  process.stdout.write(`  workspace:validate <job-id>\n`);
   process.stdout.write(`  task:create <job-id> --fixture <path> [--max-attempts <n>] [--depends <id,id>]\n`);
   process.stdout.write(`  task:list <job-id>\n`);
   process.stdout.write(`  checkpoint:list <job-id>\n`);
@@ -121,8 +124,20 @@ async function main(): Promise<void> {
       case 'job:events':
         output(app.jobs.events(required(positionals[0], 'job-id')));
         break;
-      case 'workspace:create':
-        output(app.workspaces.create(required(positionals[0], 'job-id')));
+      case 'job:validate': {
+        const jobId = required(positionals[0], 'job-id');
+        app.jobs.transition(jobId, 'INPUT_VALIDATING', { reason: 'job:validate' });
+        output(app.jobs.transition(jobId, 'WORKSPACE_PREPARING', { reason: 'input validated' }));
+        break;
+      }
+      case 'workspace:prepare':
+        output(await app.workspaces.prepare(required(positionals[0], 'job-id')));
+        break;
+      case 'workspace:get':
+        output(app.workspaces.get(required(positionals[0], 'job-id')));
+        break;
+      case 'workspace:validate':
+        output(app.workspaces.validate(required(positionals[0], 'job-id')));
         break;
       case 'task:create': {
         const fixture = flags.fixture;
@@ -170,7 +185,11 @@ async function main(): Promise<void> {
         const { startServer } = await import('./api/server.js');
         const requestPath = resolve(process.cwd(), 'examples/m1-build-request.json');
         const job = app.jobs.createFromFile(requestPath, 'M1_DEMO');
-        const { workspace_path } = app.workspaces.create(job.id, 'M1_DEMO');
+        app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'M1_DEMO', reason: 'M1 demo' });
+        app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'M1_DEMO', reason: 'M1 demo' });
+        const ws = await app.workspaces.prepare(job.id, 'M1_DEMO');
+        app.jobs.transition(job.id, 'READY', { actor: 'M1_DEMO', reason: 'M1 demo (planning arrives in M2)' });
+        const workspace_path = ws.repository_path;
         const t1 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-1-greet.json'), { actor: 'M1_DEMO' });
         const t2 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-2-farewell.json'), {
           actor: 'M1_DEMO', dependencies: [t1.id]

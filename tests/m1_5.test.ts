@@ -9,6 +9,56 @@ import { createApplication } from '../src/app.js';
 import { harness } from './m1.test.js';
 import { safeJobId, assertSafeRelativePath, assertInsideRoot, assertRegularEntry } from '../src/workspace/path-safety.js';
 import { OrchestratorError } from '../src/domain/errors.js';
+import { prepareReadyWorkspace } from './helpers.js';
+
+test('M1-AT-001/006/007: prepare creates atomic workspace, baseline commit/tag/checkpoint, ends at PLANNING', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    h.app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'TEST' });
+    h.app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'TEST' });
+    const ws = await h.app.workspaces.prepare(job.id, 'TEST');
+
+    assert.equal(h.app.jobs.get(job.id).status, 'PLANNING');
+    assert.equal(ws.status, 'READY');
+    assert.equal(ws.branch_name, `build/${job.id}`);
+    assert.match(ws.baseline_commit_sha, /^[0-9a-f]{40}$/);
+    assert.ok(existsSync(join(ws.repository_path, 'package.json')));
+    assert.ok(existsSync(join(ws.workspace_root, '.orchestrator/workspace.json')));
+    assert.ok(existsSync(join(ws.workspace_root, '.orchestrator/command-policy.snapshot.json')));
+    assert.ok(existsSync(join(ws.workspace_root, '.orchestrator/template-manifest.snapshot.json')));
+    assert.match(h.app.git.run(ws.repository_path, ['tag', '--list']).stdout, new RegExp(`seed/template-created/${job.id}`));
+
+    const cp = h.app.store.getCheckpoint(job.id, 'CP-0001');
+    assert.equal(cp.type, 'TEMPLATE_BASELINE');
+    assert.equal(cp.workspace_id, ws.id);
+    assert.match(cp.git_tree_sha, /^[0-9a-f]{40}$/);
+
+    // 冪等: 再実行は同一 Record を返し状態を壊さない
+    const again = await h.app.workspaces.prepare(job.id, 'TEST');
+    assert.equal(again.id, ws.id);
+    assert.equal(h.app.jobs.get(job.id).status, 'PLANNING');
+  } finally { h.close(); }
+});
+
+test('M1-AT-004: invalid template hash aborts atomically (no final workspace, job HIR)', async () => {
+  const h = harness();
+  try {
+    // manifest の hash を壊す
+    const manifestPath = join(h.root, 'templates/m1-fixture-sample/template-manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.content_sha256 = 'deadbeef';
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    const job = h.app.jobs.create(h.request());
+    h.app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'TEST' });
+    h.app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'TEST' });
+    await assert.rejects(() => h.app.workspaces.prepare(job.id, 'TEST'), (e) => e.code === 'TEMPLATE_HASH_MISMATCH');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    assert.ok(!existsSync(h.app.workspaces.workspaceRootFor(job.id)));
+    assert.equal(h.app.store.getWorkspaceByJob(job.id), null);
+  } finally { h.close(); }
+});
 
 test('M1.5 store: workspaces, locks, command_runs, operations, rollback_runs CRUD', () => {
   const h = harness();

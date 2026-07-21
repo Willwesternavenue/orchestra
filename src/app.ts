@@ -9,18 +9,20 @@ import { CheckpointService } from './git/checkpoint-service.js';
 import { CommandRunner } from './commands/command-runner.js';
 import { BuildRunner } from './execution-plane/build-runner.js';
 import { WorkspaceLockService } from './workspace/workspace-lock.js';
+import { TemplateRegistry } from './workspace/template-registry.js';
 
 export function createApplication(options: any = {}): any {
   const config = loadConfig(options);
   const store = new OrchestratorStore(config.storage.database_path);
   const jobs = new JobService(store, config);
   const git = new GitRunner(config);
-  const workspaces = new WorkspaceManager({ store, config, jobs, git });
+  const locks = new WorkspaceLockService(store, config);
+  const registry = new TemplateRegistry(config);
+  const workspaces = new WorkspaceManager({ store, config, jobs, git, locks, registry });
   const tasks = new TaskService({ store, config, jobs });
   const checkpoints = new CheckpointService({ store, config, jobs, git, tasks, workspaces });
   const commands = new CommandRunner(store, config);
   const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces });
-  const locks = new WorkspaceLockService(store, config);
   return {
     config,
     store,
@@ -32,6 +34,7 @@ export function createApplication(options: any = {}): any {
     commands,
     runner,
     locks,
+    registry,
     close: () => store.close()
   };
 }

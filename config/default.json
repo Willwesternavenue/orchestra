@@ -29,10 +29,17 @@
     "rate_source": "config/default.json"
   },
   "git": {
-    "binary": "git"
+    "binary": "git",
+    "user_name": "Orchestrator Bot",
+    "user_email": "orchestrator@local.invalid"
   },
   "locks": {
     "ttl_seconds": 60,
     "heartbeat_seconds": 10
+  },
+  "workspace": {
+    "root_dir": "workspaces",
+    "temporary_dir": "tmp",
+    "retention_days": 14
   }
 }

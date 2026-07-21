@@ -35,3 +35,11 @@ export function writeTemplatePackage(root, templateId, { forbiddenFile = null, b
   }, null, 2));
   return base;
 }
+
+export async function prepareReadyWorkspace(h, jobId, actor = 'TEST') {
+  h.app.jobs.transition(jobId, 'INPUT_VALIDATING', { actor });
+  h.app.jobs.transition(jobId, 'WORKSPACE_PREPARING', { actor });
+  const ws = await h.app.workspaces.prepare(jobId, actor);
+  h.app.jobs.transition(jobId, 'READY', { actor, reason: 'fixture flow (M1 stand-in for planning)' });
+  return ws;
+}

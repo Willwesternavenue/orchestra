@@ -31,9 +31,13 @@ export function resolveGitBinary(config: any = {}): string {
 
 export class GitRunner {
   binary: string;
+  userName: string;
+  userEmail: string;
 
   constructor(config: any = {}) {
     this.binary = resolveGitBinary(config);
+    this.userName = config?.git?.user_name ?? 'Orchestrator Bot';
+    this.userEmail = config?.git?.user_email ?? 'orchestrator@local.invalid';
   }
 
   run(cwd: string, args: string[], opts: any = {}): any {
@@ -69,7 +73,16 @@ export class GitRunner {
   }
 
   commit(cwd: string, message: string): void {
-    this.run(cwd, ['-c', 'user.name=orchestrator', '-c', 'user.email=orchestrator@local', 'commit', '-m', message]);
+    this.run(cwd, ['-c', `user.name=${this.userName}`, '-c', `user.email=${this.userEmail}`, 'commit', '-m', message]);
+  }
+
+  configUser(cwd: string): void {
+    this.run(cwd, ['config', 'user.name', this.userName]);
+    this.run(cwd, ['config', 'user.email', this.userEmail]);
+  }
+
+  treeSha(cwd: string): string {
+    return this.run(cwd, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
   }
 
   revParse(cwd: string, ref = 'HEAD'): string {

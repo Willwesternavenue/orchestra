@@ -1,72 +1,186 @@
-// @ts-nocheck
-import { cpSync, existsSync, mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { OrchestratorError } from '../domain/errors.js';
+import { safeJobId } from './path-safety.js';
+import { validateTemplate } from './template-validator.js';
+import type { WorkspaceRecord } from '../types.js';
+
+const SAFETY_VIOLATION_CODES = new Set(['WORKSPACE_PATH_ESCAPE', 'TEMPLATE_SYMLINK_FORBIDDEN']);
 
 export class WorkspaceManager {
-  store: any;
-  config: any;
-  jobs: any;
-  git: any;
+  private readonly store: any;
+  private readonly config: any;
+  private readonly jobs: any;
+  private readonly git: any;
+  private readonly locks: any;
+  private readonly registry: any;
 
-  constructor(options: any) {
-    this.store = options.store;
-    this.config = options.config;
-    this.jobs = options.jobs;
-    this.git = options.git;
+  constructor(deps: { store: any; config: any; jobs: any; git: any; locks: any; registry: any }) {
+    this.store = deps.store;
+    this.config = deps.config;
+    this.jobs = deps.jobs;
+    this.git = deps.git;
+    this.locks = deps.locks;
+    this.registry = deps.registry;
+  }
+
+  workspaceRootFor(jobId: string): string {
+    return join(this.config.storage.home_path, this.config.workspace?.root_dir ?? 'workspaces', safeJobId(jobId));
   }
 
   pathFor(jobId: string): string {
-    return join(this.config.storage.home_path, 'workspaces', jobId, 'repo');
+    const record = this.store.getWorkspaceByJob(jobId);
+    return record ? record.repository_path : join(this.workspaceRootFor(jobId), 'repo');
   }
 
-  create(jobId: string, actor = 'CLI'): any {
-    const job = this.jobs.get(jobId);
-    if (job.status !== 'JOB_CREATED') {
-      throw new Error(`Workspace cannot be created from status ${job.status}`);
+  get(jobId: string): WorkspaceRecord {
+    const record = this.store.getWorkspaceByJob(jobId);
+    if (!record) throw new OrchestratorError('WORKSPACE_NOT_FOUND', `Workspace not found for job: ${jobId}`);
+    return record;
+  }
+
+  validate(jobId: string): { valid: boolean; issues: string[] } {
+    const issues: string[] = [];
+    const record = this.store.getWorkspaceByJob(jobId);
+    if (!record) return { valid: false, issues: ['workspace record not found'] };
+    if (!existsSync(record.workspace_root)) issues.push('workspace directory missing');
+    if (!existsSync(join(record.repository_path, '.git'))) issues.push('.git missing');
+    if (!existsSync(join(record.workspace_root, '.orchestrator/workspace.json'))) issues.push('workspace snapshot missing');
+    if (!existsSync(join(record.workspace_root, '.orchestrator/command-policy.snapshot.json'))) issues.push('command policy snapshot missing');
+    if (!existsSync(join(record.workspace_root, '.orchestrator/template-manifest.snapshot.json'))) issues.push('template manifest snapshot missing');
+    if (issues.length === 0) {
+      try {
+        const branch = this.git.run(record.repository_path, ['branch', '--show-current']).stdout.trim();
+        if (branch !== record.branch_name) issues.push(`branch mismatch: ${branch} != ${record.branch_name}`);
+        this.git.revParse(record.repository_path);
+        this.git.run(record.repository_path, ['cat-file', '-e', record.baseline_commit_sha]);
+      } catch (error) {
+        issues.push(`git validation failed: ${(error as Error).message}`);
+      }
+      const job = this.jobs.get(jobId);
+      if (job.branch_name && job.branch_name !== record.branch_name) issues.push('job/workspace branch mismatch');
     }
-    const templateDir = resolve(this.config.project_root, 'templates', job.template_id);
-    const repositoryPath = join(templateDir, 'repository');
-    if (!existsSync(repositoryPath)) throw new Error(`Template repository not found: ${repositoryPath}`);
-    const repoPath = this.pathFor(jobId);
-    if (existsSync(repoPath)) throw new Error(`Workspace already exists: ${repoPath}`);
+    return { valid: issues.length === 0, issues };
+  }
 
-    this.jobs.transition(jobId, 'INPUT_VALIDATING', { actor, reason: 'M1 workspace creation' });
-    this.jobs.transition(jobId, 'WORKSPACE_PREPARING', { actor, reason: 'M1 workspace creation' });
+  removeIncomplete(jobId: string): void {
+    const record = this.store.getWorkspaceByJob(jobId);
+    if (record && record.status === 'READY') {
+      throw new OrchestratorError('WORKSPACE_ALREADY_EXISTS', `Refusing to remove READY workspace for job: ${jobId}`);
+    }
+    if (record) this.store.deleteWorkspace(record.id);
+    const root = this.workspaceRootFor(jobId);
+    if (existsSync(root)) rmSync(root, { recursive: true, force: true });
+  }
 
-    mkdirSync(repoPath, { recursive: true });
-    cpSync(repositoryPath, repoPath, { recursive: true });
+  async prepare(jobId: string, actor = 'CLI'): Promise<WorkspaceRecord> {
+    const job = this.jobs.get(jobId);
+    const existing = this.store.getWorkspaceByJob(jobId);
+    if (existing && existing.status === 'READY' && this.validate(jobId).valid) {
+      return existing;
+    }
+    if (job.status !== 'WORKSPACE_PREPARING') {
+      throw new OrchestratorError('WORKSPACE_PREPARATION_FAILED', `Workspace cannot be prepared from job status ${job.status}`);
+    }
+    try {
+      return await this.locks.withLock(jobId, 'WORKSPACE_PREPARE', null, async () => this.doPrepare(jobId, actor));
+    } catch (error) {
+      const code = (error as OrchestratorError).code ?? '';
+      const target = SAFETY_VIOLATION_CODES.has(code) ? 'FAILED_SAFE' : 'HUMAN_INTERVENTION_REQUIRED';
+      if (this.jobs.get(jobId).status === 'WORKSPACE_PREPARING') {
+        this.jobs.transition(jobId, target, { actor, reason: `workspace prepare failed: ${code || (error as Error).message}` });
+      }
+      throw error;
+    }
+  }
 
-    this.git.init(repoPath);
-    this.git.addAll(repoPath);
-    this.git.commit(repoPath, `chore: template seed (${job.template_id})\n\nJob: ${jobId}`);
-    this.git.tag(repoPath, 'seed/template-created');
-    const branch = `build/${jobId}`;
-    this.git.checkoutNewBranch(repoPath, branch);
-    const sha = this.git.revParse(repoPath);
-    const now = new Date().toISOString();
+  private doPrepare(jobId: string, actor: string): WorkspaceRecord {
+    const job = this.jobs.get(jobId);
+    const safeId = safeJobId(jobId);
+    const finalRoot = this.workspaceRootFor(jobId);
+    if (existsSync(finalRoot)) {
+      const stale = this.store.getWorkspaceByJob(jobId);
+      if (stale && stale.status !== 'READY') {
+        this.store.deleteWorkspace(stale.id);
+        rmSync(finalRoot, { recursive: true, force: true });
+      } else if (!stale) {
+        throw new OrchestratorError('WORKSPACE_ALREADY_EXISTS', `Workspace directory exists without record: ${finalRoot}`);
+      }
+    }
 
-    const checkpointId = `CP-${String(this.store.nextCheckpointSeq(jobId)).padStart(4, '0')}`;
-    this.store.insertCheckpoint({
-      job_id: jobId, checkpoint_id: checkpointId, task_id: null,
-      commit_sha: sha, gate_status: 'SEED', created_at: now
-    }, {
-      id: `EVT-${randomUUID()}`, job_id: jobId, type: 'CHECKPOINT_CREATED',
-      actor, timestamp: now,
-      metadata: { checkpoint_id: checkpointId, commit_sha: sha, gate_status: 'SEED' }
+    const pkg = this.registry.load(job.template_id);
+    validateTemplate(pkg);
+    const now = () => new Date().toISOString();
+    this.store.insertEvent({
+      id: `EVT-${randomUUID()}`, job_id: jobId, type: 'TEMPLATE_VALIDATED', actor, timestamp: now(),
+      metadata: { template_id: pkg.templateId, template_version: pkg.manifest.template_version, template_sha256: pkg.manifest.content_sha256 }
     });
 
-    this.store.updateJobGitInfo({
-      id: jobId, branch_name: branch, current_commit: sha, updated_at: now
-    }, {
-      id: `EVT-${randomUUID()}`, job_id: jobId, type: 'WORKSPACE_CREATED',
-      actor, timestamp: now,
-      metadata: { workspace_path: repoPath, branch, template_id: job.template_id }
-    });
+    const tmpRoot = join(this.config.storage.home_path, this.config.workspace?.temporary_dir ?? 'tmp', `workspace-${randomUUID()}`);
+    const tmpRepo = join(tmpRoot, 'repo');
+    try {
+      mkdirSync(tmpRepo, { recursive: true });
+      cpSync(pkg.repositoryPath, tmpRepo, { recursive: true });
+      this.store.insertEvent({
+        id: `EVT-${randomUUID()}`, job_id: jobId, type: 'TEMPLATE_EXPANDED', actor, timestamp: now(),
+        metadata: { template_id: pkg.templateId }
+      });
 
-    this.jobs.transition(jobId, 'PLANNING', { actor, reason: 'M1 pass-through (planning arrives in M2)' });
-    this.jobs.transition(jobId, 'READY', { actor, reason: 'M1 pass-through (planning arrives in M2)' });
+      const branch = `build/${safeId}`;
+      this.git.init(tmpRepo);
+      this.git.configUser(tmpRepo);
+      this.git.checkoutNewBranch(tmpRepo, branch);
+      this.git.addAll(tmpRepo);
+      this.git.commit(tmpRepo, `chore(seed): initialize workspace from ${pkg.templateId}@${pkg.manifest.template_version}\n\nJob: ${jobId}\nTemplate-SHA256: ${pkg.manifest.content_sha256}`);
+      this.git.tag(tmpRepo, `seed/template-created/${safeId}`);
+      const sha = this.git.revParse(tmpRepo);
+      const treeSha = this.git.treeSha(tmpRepo);
 
-    return { job: this.jobs.get(jobId), workspace_path: repoPath };
+      const workspaceId = `WS-${randomUUID()}`;
+      const orchestratorDir = join(tmpRoot, '.orchestrator');
+      mkdirSync(orchestratorDir, { recursive: true });
+      writeFileSync(join(orchestratorDir, 'workspace.json'), JSON.stringify({
+        id: workspaceId, job_id: jobId, template_id: pkg.templateId,
+        template_version: pkg.manifest.template_version, template_sha256: pkg.manifest.content_sha256,
+        branch_name: branch, baseline_commit_sha: sha, created_at: now()
+      }, null, 2));
+      cpSync(pkg.commandPolicyPath, join(orchestratorDir, 'command-policy.snapshot.json'));
+      cpSync(pkg.manifestPath, join(orchestratorDir, 'template-manifest.snapshot.json'));
+
+      mkdirSync(join(this.config.storage.home_path, this.config.workspace?.root_dir ?? 'workspaces'), { recursive: true });
+      renameSync(tmpRoot, finalRoot);
+
+      const record = this.store.insertWorkspace({
+        id: workspaceId, job_id: jobId, status: 'READY',
+        workspace_root: finalRoot, repository_path: join(finalRoot, 'repo'),
+        template_id: pkg.templateId, template_version: pkg.manifest.template_version,
+        template_sha256: pkg.manifest.content_sha256, branch_name: branch,
+        baseline_commit_sha: sha, current_commit_sha: sha,
+        created_at: now(), updated_at: now()
+      }, {
+        id: `EVT-${randomUUID()}`, job_id: jobId, type: 'WORKSPACE_CREATED', actor, timestamp: now(),
+        metadata: { workspace_id: workspaceId, branch, template_id: pkg.templateId }
+      });
+
+      const checkpointId = `CP-${String(this.store.nextCheckpointSeq(jobId)).padStart(4, '0')}`;
+      this.store.insertCheckpoint({
+        job_id: jobId, checkpoint_id: checkpointId, task_id: null, commit_sha: sha,
+        gate_status: 'SEED', workspace_id: workspaceId, branch_name: branch,
+        git_tree_sha: treeSha, type: 'TEMPLATE_BASELINE', status: 'VALID',
+        database_schema_version: null, smoke_command_ids: pkg.manifest.rollback_smoke_commands,
+        created_at: now()
+      }, {
+        id: `EVT-${randomUUID()}`, job_id: jobId, type: 'CHECKPOINT_CREATED', actor, timestamp: now(),
+        metadata: { checkpoint_id: checkpointId, commit_sha: sha, type: 'TEMPLATE_BASELINE' }
+      });
+
+      this.store.updateJobGitInfo({ id: jobId, branch_name: branch, current_commit: sha, updated_at: now() });
+      this.jobs.transition(jobId, 'PLANNING', { actor, reason: 'workspace prepared' });
+      return record;
+    } catch (error) {
+      if (existsSync(tmpRoot)) rmSync(tmpRoot, { recursive: true, force: true });
+      throw error;
+    }
   }
 }
