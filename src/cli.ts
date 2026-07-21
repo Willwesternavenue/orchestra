@@ -61,6 +61,8 @@ function help(): void {
   process.stdout.write(`  task:list <job-id>\n`);
   process.stdout.write(`  checkpoint:list <job-id>\n`);
   process.stdout.write(`  job:run <job-id>\n`);
+  process.stdout.write(`  command:run <job-id> <command-id>\n`);
+  process.stdout.write(`  command:get <command-run-id>\n`);
   process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--note <text>]\n`);
   process.stdout.write(`  serve [--port <n>]\n`);
   process.stdout.write(`  template:hash <template-id>\n`);
@@ -155,7 +157,16 @@ async function main(): Promise<void> {
         output(app.store.listCheckpoints(required(positionals[0], 'job-id')));
         break;
       case 'job:run':
-        output(app.runner.runJob(required(positionals[0], 'job-id')));
+        output(await app.runner.runJob(required(positionals[0], 'job-id')));
+        break;
+      case 'command:run': {
+        const jobId = required(positionals[0], 'job-id');
+        const commandId = required(positionals[1], 'command-id');
+        output(await app.commands.run({ jobId, workspace: app.workspaces.get(jobId), commandId, actor: 'CLI' }));
+        break;
+      }
+      case 'command:get':
+        output(app.commands.get(required(positionals[0], 'command-run-id')));
         break;
       case 'job:resolve':
         output(app.runner.resolve(required(positionals[0], 'job-id'), {
@@ -198,7 +209,7 @@ async function main(): Promise<void> {
           actor: 'M1_DEMO', dependencies: [t1.id, t2.id], maxAttempts: 2
         });
 
-        const runResult = app.runner.runJob(job.id, 'M1_DEMO');
+        const runResult = await app.runner.runJob(job.id, 'M1_DEMO');
 
         // 人間介入を HTTP API 経由で解決(管理画面と同じ経路)
         const server = await startServer(app, 0);

@@ -9,7 +9,6 @@ import { writeTemplatePackage, prepareReadyWorkspace } from './helpers.js';
 import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
 import { matchesAny, matchesGlob } from '../src/domain/glob.js';
 import { GitRunner, resolveGitBinary } from '../src/git/git-runner.js';
-import { CommandRunner } from '../src/commands/command-runner.js';
 
 export function harness() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
@@ -60,7 +59,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --check src/greet.js', 'node --test tests/*.test.js']
+    command_ids: ['check_greet', 'verify_tests']
   }, null, 2));
   writeFileSync(join(root, 'examples/m1-fixtures/fixture-farewell.json'), JSON.stringify({
     fixture_version: '0.1',
@@ -71,7 +70,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --test tests/*.test.js']
+    command_ids: ['verify_tests']
   }, null, 2));
   writeFileSync(join(root, 'examples/m1-fixtures/fixture-broken.json'), JSON.stringify({
     fixture_version: '0.1',
@@ -81,7 +80,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --test tests/*.test.js']
+    command_ids: ['verify_tests']
   }, null, 2));
 
   const app = createApplication({ cwd: root, homeDir: '.data' });
@@ -216,48 +215,6 @@ test('M1 git runner resolves a working binary and performs basic operations', ()
   }
 });
 
-test('M1-AT-005/006: command allowlist denial and timeout enforcement', () => {
-  const h = harness();
-  try {
-    const job = h.app.jobs.create(h.request());
-    const runner = new CommandRunner(h.app.store, h.app.config);
-
-    const denied = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: 'rm -rf /', timeoutSeconds: 5,
-      allowedCommands: ['node --version'], actor: 'TEST'
-    });
-    assert.equal(denied.status, 'DENIED');
-
-    const ok = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: 'node --version', timeoutSeconds: 5,
-      allowedCommands: ['node --version'], actor: 'TEST'
-    });
-    assert.equal(ok.status, 'OK');
-    assert.equal(ok.exitCode, 0);
-    assert.match(ok.stdout, /^v\d+/);
-
-    const timedOut = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: 'node --eval setInterval(()=>{},1000)', timeoutSeconds: 1,
-      allowedCommands: ['node --eval'], actor: 'TEST'
-    });
-    assert.equal(timedOut.status, 'TIMEOUT');
-
-    const signalKilled = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: "node --eval process.kill(process.pid,'SIGTERM')", timeoutSeconds: 5,
-      allowedCommands: ['node --eval'], actor: 'TEST'
-    });
-    assert.equal(signalKilled.status, 'FAILED');
-
-    const types = h.app.jobs.events(job.id).map((event) => event.type);
-    assert.ok(types.includes('TOOL_CALL_DENIED'));
-    assert.ok(types.includes('TOOL_CALL_ALLOWED'));
-  } finally { h.close(); }
-});
-
 test('M1 task service: fixture task creation, ordering, and scope-checked apply', async () => {
   const h = harness();
   try {
@@ -291,7 +248,7 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
       fixture_version: '0.1', title: 'escape attempt',
       files: [{ path: 'orchestrator/hack.js', content: 'x' }],
       allowed_write_globs: ['src/**'], forbidden_globs: [],
-      completion_commands: ['node --version']
+      command_ids: ['node_version']
     }));
     const t3 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-out-of-scope.json'), { actor: 'TEST' });
     assert.throws(
@@ -304,7 +261,7 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
       fixture_version: '0.1', title: 'forbidden target',
       files: [{ path: 'orchestrator/hack.js', content: 'x' }],
       allowed_write_globs: ['**'], forbidden_globs: [],
-      completion_commands: ['node --version']
+      command_ids: ['node_version']
     }));
     const t4 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-forbidden.json'), { actor: 'TEST' });
     assert.throws(
@@ -406,7 +363,7 @@ test('M1-AT-008: runner completes multi-task job autonomously in dependency orde
       actor: 'TEST', dependencies: [t1.id]
     });
 
-    const result = h.app.runner.runJob(job.id, 'TEST');
+    const result = await h.app.runner.runJob(job.id, 'TEST');
     assert.deepEqual(result.completed, [t1.id, t2.id]);
     assert.equal(result.escalated, null);
     assert.equal(result.job.status, 'TASK_COMMITTED');
@@ -427,7 +384,7 @@ test('M1-AT-009: failing task rolls back, retries, then escalates to human inter
       actor: 'TEST', maxAttempts: 2
     });
 
-    const result = h.app.runner.runJob(job.id, 'TEST');
+    const result = await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(result.escalated, t1.id);
     assert.equal(result.job.status, 'HUMAN_INTERVENTION_REQUIRED');
     const task = h.app.tasks.get(job.id, t1.id);
@@ -454,7 +411,7 @@ test('M1-AT-010: paused job does not execute tasks', async () => {
     h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     h.app.jobs.pause(job.id, 'operator hold', 'TEST');
 
-    const result = h.app.runner.runJob(job.id, 'TEST');
+    const result = await h.app.runner.runJob(job.id, 'TEST');
     assert.deepEqual(result.completed, []);
     assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'PENDING');
   } finally { h.close(); }
@@ -468,7 +425,7 @@ test('M1-AT-011: resolutions RESUME and CANCEL after escalation', async () => {
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
       actor: 'TEST', maxAttempts: 1
     });
-    h.app.runner.runJob(job.id, 'TEST');
+    await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
 
     // RESUME: タスクは READY に戻り attempt リセット、Job は READY
@@ -479,7 +436,7 @@ test('M1-AT-011: resolutions RESUME and CANCEL after escalation', async () => {
     assert.equal(h.app.store.latestOpenIntervention(job.id), null);
 
     // 再実行 → 再びエスカレーション → CANCEL で Job 終了
-    h.app.runner.runJob(job.id, 'TEST');
+    await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
     resolved = h.app.runner.resolve(job.id, { resolution: 'CANCEL', note: 'give up', operator: 'TEST' });
     assert.equal(resolved.status, 'CANCELLED');
@@ -495,7 +452,7 @@ test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen',
   h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
     actor: 'TEST', maxAttempts: 1
   });
-  h.app.runner.runJob(job.id, 'TEST');
+  await h.app.runner.runJob(job.id, 'TEST');
   const root = h.root;
   h.app.close();
 
@@ -520,7 +477,7 @@ test('M1 security: nested .env path is rejected by applyFixture even with permis
       fixture_version: '0.1', title: 'nested env',
       files: [{ path: 'config/.env', content: 'SECRET=x' }],
       allowed_write_globs: ['**'], forbidden_globs: [],
-      completion_commands: ['node --version']
+      command_ids: ['node_version']
     }));
     const t = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-nested-env.json'), { actor: 'TEST' });
     assert.throws(() => h.app.tasks.applyFixture(job.id, t.id, workspace_path, 'TEST'), /outside allowed write scope/);
@@ -534,7 +491,7 @@ test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint
     const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), { actor: 'TEST', dependencies: [t1.id], maxAttempts: 1 });
-    h.app.runner.runJob(job.id, 'TEST');
+    await h.app.runner.runJob(job.id, 'TEST');
     // t1 committed at CP-0002, t2 escalated -> HIR
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');

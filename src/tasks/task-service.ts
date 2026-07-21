@@ -21,8 +21,8 @@ function readFixture(fixturePath: string): any {
   if (!Array.isArray(fixture.allowed_write_globs) || fixture.allowed_write_globs.length === 0) {
     throw new Error('fixture allowed_write_globs must be non-empty');
   }
-  if (!Array.isArray(fixture.completion_commands) || fixture.completion_commands.length === 0) {
-    throw new Error('fixture completion_commands must be non-empty');
+  if (!Array.isArray(fixture.command_ids) || fixture.command_ids.length === 0 || !fixture.command_ids.every((c) => typeof c === 'string')) {
+    throw new Error('fixture command_ids must be a non-empty string array');
   }
   return fixture;
 }
@@ -52,7 +52,8 @@ export class TaskService {
       dependencies: options.dependencies ?? [],
       allowed_write_globs: fixture.allowed_write_globs,
       forbidden_globs: fixture.forbidden_globs ?? [],
-      completion_commands: fixture.completion_commands,
+      completion_commands: [],
+      command_ids: fixture.command_ids,
       fixture_path: resolve(fixturePath),
       max_attempts: options.maxAttempts ?? this.config.runtime.max_task_attempts,
       attempt_count: 0,

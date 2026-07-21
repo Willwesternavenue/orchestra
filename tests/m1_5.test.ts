@@ -363,3 +363,63 @@ test('M1.5 log writer: streams to files, fires onLimit once past maxBytes', asyn
     assert.equal(result.stderr_bytes, 3);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('M1-AT-008/009/011: command runner runs allowed id, denies unknown/network, persists runs+logs', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+
+    const ok = await h.app.commands.run({ jobId: job.id, workspace: ws, commandId: 'node_version', actor: 'TEST' });
+    assert.equal(ok.status, 'SUCCEEDED');
+    assert.equal(ok.exit_code, 0);
+    assert.ok(ok.executable_path && ok.executable_path.startsWith('/'));
+    assert.match(readFileSync(ok.stdout_path, 'utf8'), /^v\d+/);
+    assert.equal(h.app.store.getCommandRun(ok.id).status, 'SUCCEEDED');
+
+    const denied = await h.app.commands.run({ jobId: job.id, workspace: ws, commandId: 'rm_rf', actor: 'TEST' });
+    assert.equal(denied.status, 'DENIED');
+    assert.equal(denied.executable_path, null);
+
+    const netDenied = await h.app.commands.run({ jobId: job.id, workspace: ws, commandId: 'net_cmd', actor: 'TEST' });
+    assert.equal(netDenied.status, 'DENIED');
+
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('TOOL_CALL_ALLOWED'));
+    assert.ok(types.includes('TOOL_CALL_DENIED'));
+    assert.ok(types.includes('COMMAND_STARTED'));
+    assert.ok(types.includes('COMMAND_COMPLETED'));
+  } finally { h.close(); }
+});
+
+test('M1-AT-010: command timeout terminates the process group', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const result = await h.app.commands.run({ jobId: job.id, workspace: ws, commandId: 'hang', actor: 'TEST' });
+    assert.equal(result.status, 'TIMED_OUT');
+    assert.equal(result.timed_out, true);
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('COMMAND_TIMED_OUT'));
+  } finally { h.close(); }
+});
+
+test('H6: child commands receive allowlist env only (host env not inherited)', async () => {
+  const h = harness();
+  try {
+    process.env.ORCH_TEST_SECRET_LEAK = 'must-not-leak';
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const result = await h.app.commands.run({ jobId: job.id, workspace: ws, commandId: 'dump_env', actor: 'TEST' });
+    assert.equal(result.status, 'SUCCEEDED');
+    const keys = JSON.parse(readFileSync(result.stdout_path, 'utf8').trim().split('\n').pop());
+    assert.ok(!keys.includes('ORCH_TEST_SECRET_LEAK'));
+    assert.ok(!keys.some((k) => k.startsWith('NODE_TEST')));
+    assert.ok(keys.includes('PATH'));
+    assert.ok(keys.includes('CI'));
+  } finally {
+    delete process.env.ORCH_TEST_SECRET_LEAK;
+    h.close();
+  }
+});

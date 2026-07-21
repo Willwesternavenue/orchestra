@@ -21,7 +21,7 @@ export function createApplication(options: any = {}): any {
   const workspaces = new WorkspaceManager({ store, config, jobs, git, locks, registry });
   const tasks = new TaskService({ store, config, jobs });
   const checkpoints = new CheckpointService({ store, config, jobs, git, tasks, workspaces });
-  const commands = new CommandRunner(store, config);
+  const commands = new CommandRunner({ store, config });
   const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces });
   return {
     config,

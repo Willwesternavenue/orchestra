@@ -25,8 +25,9 @@ export class BuildRunner {
     this.workspaces = options.workspaces;
   }
 
-  runJob(jobId: string, actor = 'RUNNER'): any {
-    const workspacePath = this.workspaces.pathFor(jobId);
+  async runJob(jobId: string, actor = 'RUNNER'): Promise<any> {
+    const workspace = this.workspaces.get(jobId);
+    const workspacePath = workspace.repository_path;
     const completed: string[] = [];
     let escalated: string | null = null;
 
@@ -60,14 +61,12 @@ export class BuildRunner {
       this.tasks.setStatus(jobId, task.id, 'VERIFYING', { actor, metadata: { attempt } });
 
       let failure: any = null;
-      for (const command of task.completion_commands) {
-        const result = this.commands.run({
-          jobId, taskId: task.id, cwd: workspacePath, command,
-          timeoutSeconds: this.config.runtime.command_timeout_seconds,
-          allowedCommands: task.completion_commands, actor
+      for (const commandId of task.command_ids) {
+        const run = await this.commands.run({
+          jobId, workspace, commandId, actor, reason: `verify ${task.id} attempt ${attempt}`
         });
-        if (result.status !== 'OK') {
-          failure = { command, status: result.status, exit_code: result.exitCode };
+        if (run.status !== 'SUCCEEDED') {
+          failure = { command_id: commandId, status: run.status, exit_code: run.exit_code, error_code: run.error_code };
           break;
         }
       }
@@ -84,7 +83,7 @@ export class BuildRunner {
       const checkpoint = this.store.latestCheckpoint(jobId);
       this.checkpoints.rollback(jobId, {
         taskId: task.id, checkpointId: checkpoint.checkpoint_id,
-        reason: `attempt ${attempt} failed: ${failure.command}`, attempt, actor
+        reason: `attempt ${attempt} failed: ${failure.command_id}`, attempt, actor
       });
 
       if (attempt < task.max_attempts) {
@@ -99,7 +98,7 @@ export class BuildRunner {
       this.store.insertIntervention({
         id: `HI-${randomUUID()}`, job_id: jobId, task_id: task.id,
         reason: 'REPEATED_FAILURE', resolution: null, checkpoint_id: checkpoint.checkpoint_id,
-        direct_code_edit: 0, note: `${failure.command} failed ${attempt} times`, operator: null,
+        direct_code_edit: 0, note: `${failure.command_id} failed ${attempt} times`, operator: null,
         created_at: now, resolved_at: null
       }, {
         id: `EVT-${randomUUID()}`, job_id: jobId, task_id: task.id,
