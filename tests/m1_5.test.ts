@@ -16,6 +16,8 @@ import { runProcess } from '../src/commands/process-controller.js';
 import { CommandLogWriter } from '../src/commands/log-writer.js';
 import { CrashRecovery } from '../src/operations/crash-recovery.js';
 import { validateTaskGraph } from '../src/domain/task-graph.js';
+import { startServer } from '../src/api/server.js';
+import { request as httpRequest } from 'node:http';
 
 test('M1-AT-001/006/007: prepare creates atomic workspace, baseline commit/tag/checkpoint, ends at PLANNING', async () => {
   const h = harness();
@@ -751,10 +753,11 @@ test('M1.5 API: ROLLBACK_AND_RESUME via HTTP forwards reason+additionalAttempts;
     await h.app.runner.runJob(job.id, 'TEST'); // -> REPEATED_FAILURE HIR
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
 
-    server = await startServer(h.app, 0);
+    const started = await startServer(h.app, 0);
+    server = started.server;
     const port = server.address().port;
     const base = `http://127.0.0.1:${port}/internal/orchestrator/jobs/${job.id}/resolutions`;
-    const headers = { 'content-type': 'application/json' };
+    const headers = { 'content-type': 'application/json', 'x-orch-token': started.token };
 
     // RESUME without reason must be a client error (4xx), not 500
     const noReason = await fetch(base, { method: 'POST', headers, body: JSON.stringify({ resolution: 'RESUME' }) });
@@ -782,4 +785,54 @@ test('M1.5 operations: successful flows leave no open operations', async () => {
     const opTypes = h.app.store.db.prepare('SELECT DISTINCT type FROM operations WHERE job_id = ?').all(job.id).map((r) => r.type).sort();
     assert.deepEqual(opTypes, ['CHECKPOINT_CREATE', 'COMMAND_RUN', 'WORKSPACE_PREPARE']);
   } finally { h.close(); }
+});
+
+test('H4: API requires token for mutations and validates Host/Origin/Content-Type', async () => {
+  const h = harness();
+  let server = null;
+  try {
+    const job = h.app.jobs.create(h.request());
+    const started = await startServer(h.app, 0);
+    server = started.server;
+    const token = started.token;
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}/internal/orchestrator`;
+
+    // GET は Host 検証のみ(token 不要)
+    assert.equal((await fetch(`${base}/jobs`)).status, 200);
+    // 注: undici の fetch は Host ヘッダ上書きを無視するため node:http.request で偽装 Host を送る
+    const spoofedHost = await new Promise((resolvePromise, rejectPromise) => {
+      const request = httpRequest(
+        { host: '127.0.0.1', port, path: '/internal/orchestrator/jobs', method: 'GET', headers: { Host: 'evil.example' } },
+        (response) => { response.resume(); resolvePromise(response.statusCode); }
+      );
+      request.on('error', rejectPromise);
+      request.end();
+    });
+    assert.equal(spoofedHost, 403);
+
+    // POST: token なし → 401 / 誤 token → 401 / Content-Type なし → 415 / 正しい組み合わせ → 200
+    const url = `${base}/jobs/${job.id}/pause`;
+    assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+    assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch-token': 'wrong' }, body: '{}' })).status, 401);
+    assert.equal((await fetch(url, { method: 'POST', headers: { 'x-orch-token': token }, body: '{}' })).status, 415);
+    const ok = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch-token': token }, body: JSON.stringify({ reason: 'x' }) });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).status, 'PAUSED');
+
+    // Origin 検証
+    assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch-token': token, Origin: 'http://evil.example' }, body: '{}' })).status, 403);
+
+    // /admin は token が埋め込まれて配信される
+    const admin = await (await fetch(`http://127.0.0.1:${port}/admin`)).text();
+    assert.ok(admin.includes(token));
+    assert.ok(!admin.includes('__ORCH_TOKEN__'));
+
+    // 絶対パス秘匿
+    const events = await (await fetch(`${base}/jobs/${job.id}/events`)).json();
+    assert.ok(!JSON.stringify(events).includes(h.app.config.storage.home_path));
+  } finally {
+    if (server) server.close();
+    h.close();
+  }
 });

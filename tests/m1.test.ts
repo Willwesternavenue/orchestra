@@ -527,9 +527,12 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
   let server = null;
   try {
     const job = h.app.jobs.create(h.request());
-    server = await startServer(h.app, 0);
+    const started = await startServer(h.app, 0);
+    server = started.server;
+    const token = started.token;
     const port = server.address().port;
     const base = `http://127.0.0.1:${port}/internal/orchestrator`;
+    const jsonHeaders = { 'content-type': 'application/json', 'x-orch-token': token };
 
     const listResponse = await fetch(`${base}/jobs`);
     assert.equal(listResponse.status, 200);
@@ -539,13 +542,13 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
 
     const pauseResponse = await fetch(`${base}/jobs/${job.id}/pause`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: jsonHeaders,
       body: JSON.stringify({ reason: 'api pause' })
     });
     assert.equal(pauseResponse.status, 200);
     assert.equal((await pauseResponse.json()).status, 'PAUSED');
 
-    const resumeResponse = await fetch(`${base}/jobs/${job.id}/resume`, { method: 'POST', body: '{}' });
+    const resumeResponse = await fetch(`${base}/jobs/${job.id}/resume`, { method: 'POST', headers: jsonHeaders, body: '{}' });
     assert.equal((await resumeResponse.json()).status, 'JOB_CREATED');
 
     const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`);
@@ -554,12 +557,12 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
 
     // 不正な JSON body はクライアントエラー(4xx)として扱われ 5xx にならない
     const badBody = await fetch(`${base}/jobs/${job.id}/pause`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json'
+      method: 'POST', headers: jsonHeaders, body: '{not json'
     });
     assert.equal(badBody.status, 400);
     // 状態不整合(未介入 Job への resolutions)もクライアントエラー
     const badState = await fetch(`${base}/jobs/${job.id}/resolutions`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: jsonHeaders,
       body: JSON.stringify({ resolution: 'RESUME' })
     });
     assert.equal(badState.status, 400);

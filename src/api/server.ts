@@ -1,12 +1,29 @@
 // @ts-nocheck
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-function sendJson(res: any, status: number, body: any): void {
-  const payload = JSON.stringify(body, null, 2);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-  res.end(payload);
+// admin.html はソースツリーの src/api/admin.html に置かれる(dist にはコピーされない)。
+// cwd/project_root に依存せず、常にこのモジュールからの相対で解決する。
+function resolveAdminPath(projectRoot: string): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, 'admin.html'),                 // dist/src/api/admin.html(将来コピーされた場合)
+    resolve(here, '../../../src/api/admin.html'), // dist/src/api/server.js -> <repo>/src/api/admin.html
+    resolve(projectRoot, 'src/api/admin.html')    // 後方互換: プロジェクトルート基準
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[candidates.length - 1];
+}
+
+function makeSendJson(homePath: string) {
+  return function sendJson(res: any, status: number, body: unknown): void {
+    const raw = JSON.stringify(body, null, 2);
+    const payload = homePath ? raw.split(homePath).join('<orch-home>') : raw;
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(payload);
+  };
 }
 
 function readBody(req: any): Promise<any> {
@@ -24,17 +41,39 @@ function readBody(req: any): Promise<any> {
   });
 }
 
-export function createOrchestratorServer(app: any): any {
-  return createServer(async (req, res) => {
+export function createOrchestratorServer(app: any, token: string): any {
+  const sendJson = makeSendJson(app.config.storage.home_path);
+  const server = createServer(async (req, res) => {
     try {
+      // --- ホスト / オリジン / メソッド固有の検証(全リクエスト対象、CORS ヘッダは一切返さない) ---
+      const port = (server.address() as any)?.port;
+      const host = String(req.headers.host ?? '');
+      const hostOk = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host);
+      if (!hostOk) return sendJson(res, 403, { error: 'Forbidden host', code: 'FORBIDDEN' });
+      const origin = req.headers.origin;
+      if (origin !== undefined) {
+        const originOk = new RegExp(`^http://(127\\.0\\.0\\.1|localhost):${port}$`).test(String(origin));
+        if (!originOk) return sendJson(res, 403, { error: 'Forbidden origin', code: 'FORBIDDEN' });
+      }
+      if (req.method === 'POST') {
+        const contentType = String(req.headers['content-type'] ?? '');
+        if (!contentType.startsWith('application/json')) {
+          return sendJson(res, 415, { error: 'Content-Type must be application/json', code: 'UNSUPPORTED_MEDIA_TYPE' });
+        }
+        if (req.headers['x-orch-token'] !== token) {
+          return sendJson(res, 401, { error: 'Missing or invalid admin token', code: 'UNAUTHORIZED' });
+        }
+      }
+
       const url = new URL(req.url, 'http://127.0.0.1');
       const path = url.pathname;
 
       if (req.method === 'GET' && path === '/admin') {
-        const adminPath = resolve(app.config.project_root, 'src/api/admin.html');
+        const adminPath = resolveAdminPath(app.config.project_root);
         if (!existsSync(adminPath)) return sendJson(res, 404, { error: 'admin.html not found' });
+        const html = readFileSync(adminPath, 'utf8').replace('__ORCH_TOKEN__', token);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return res.end(readFileSync(adminPath, 'utf8'));
+        return res.end(html);
       }
 
       const match = path.match(/^\/internal\/orchestrator\/jobs(?:\/([^/]+))?(?:\/([^/]+))?$/);
@@ -86,12 +125,14 @@ export function createOrchestratorServer(app: any): any {
       sendJson(res, status, { error: message, code: error.code ?? 'ORCHESTRATOR_ERROR' });
     }
   });
+  return server;
 }
 
-export function startServer(app: any, port: number): Promise<any> {
-  const server = createOrchestratorServer(app);
+export function startServer(app: any, port: number): Promise<{ server: any; token: string }> {
+  const token = randomBytes(24).toString('hex');
+  const server = createOrchestratorServer(app, token);
   return new Promise((resolvePromise, rejectPromise) => {
     server.once('error', rejectPromise);
-    server.listen(port, '127.0.0.1', () => resolvePromise(server));
+    server.listen(port, '127.0.0.1', () => resolvePromise({ server, token }));
   });
 }

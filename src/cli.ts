@@ -225,9 +225,9 @@ async function main(): Promise<void> {
       case 'serve': {
         const { startServer } = await import('./api/server.js');
         const port = typeof flags.port === 'string' ? Number(flags.port) : 4600;
-        const server = await startServer(app, port);
+        const { server, token } = await startServer(app, port);
         keepAlive = true;
-        output({ status: 'listening', url: `http://127.0.0.1:${server.address().port}/admin` });
+        output({ status: 'listening', url: `http://127.0.0.1:${server.address().port}/admin`, admin_token: token });
         break;
       }
       case 'm1:demo': {
@@ -250,11 +250,11 @@ async function main(): Promise<void> {
         const runResult = await app.runner.runJob(job.id, 'M1_DEMO');
 
         // 人間介入を HTTP API 経由で解決(管理画面と同じ経路)
-        const server = await startServer(app, 0);
+        const { server, token } = await startServer(app, 0);
         const port = server.address().port;
         const response = await fetch(`http://127.0.0.1:${port}/internal/orchestrator/jobs/${job.id}/resolutions`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'x-orch-token': token },
           body: JSON.stringify({ resolution: 'CANCEL', note: 'M1 demo: cancel intentionally broken task' })
         });
         const resolved = await response.json();
