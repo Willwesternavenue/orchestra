@@ -644,6 +644,35 @@ test('M1-AT-021/§16.3: crash recovery settles open operations safely', async ()
   } finally { h.close(); }
 });
 
+test('M1.5 crash recovery: CHECKPOINT_CREATE with orphan commit -> HIR, with valid checkpoint -> COMPLETED', async () => {
+  const h = harness();
+  try {
+    const { CrashRecovery } = await import('../src/operations/crash-recovery.js');
+    const recovery = new CrashRecovery({ store: h.app.store, config: h.app.config, jobs: h.app.jobs, workspaces: h.app.workspaces, locks: h.app.locks, git: h.app.git });
+    const now = new Date().toISOString();
+
+    // --- Case A: orphan commit (real HEAD advanced with NO checkpoint) -> HIR + COMPENSATION_REQUIRED
+    const jobA = h.app.jobs.create(h.request());
+    const wsA = await prepareReadyWorkspace(h, jobA.id);
+    // make a real git commit with no corresponding checkpoint (simulate crash mid-create)
+    writeFileSync(join(wsA.repository_path, 'src/orphan.js'), 'export const x = 1;\n');
+    h.app.git.add(wsA.repository_path, ['src/orphan.js']);
+    h.app.git.commit(wsA.repository_path, 'orphan commit (no checkpoint)');
+    h.app.store.insertOperation({ id: 'OP-CKA', job_id: jobA.id, workspace_id: wsA.id, type: 'CHECKPOINT_CREATE', status: 'STARTED', current_step: 'smoke', request_json: '{}', result_json: null, started_at: now, updated_at: now, completed_at: null, error_code: null });
+    recovery.recover('TEST');
+    assert.equal(h.app.store.getOperation('OP-CKA').status, 'COMPENSATION_REQUIRED');
+    assert.equal(h.app.jobs.get(jobA.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+
+    // --- Case B: real HEAD has a valid checkpoint (baseline) -> confirmed-complete
+    const jobB = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, jobB.id); // HEAD = baseline, CP-0001 valid
+    h.app.store.insertOperation({ id: 'OP-CKB', job_id: jobB.id, workspace_id: null, type: 'CHECKPOINT_CREATE', status: 'STARTED', current_step: 'smoke', request_json: '{}', result_json: null, started_at: now, updated_at: now, completed_at: null, error_code: null });
+    recovery.recover('TEST');
+    assert.equal(h.app.store.getOperation('OP-CKB').status, 'COMPLETED');
+    assert.notEqual(h.app.jobs.get(jobB.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+  } finally { h.close(); }
+});
+
 test('M1.5 operations: successful flows leave no open operations', async () => {
   const h = harness();
   try {

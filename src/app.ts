@@ -28,7 +28,7 @@ export function createApplication(options: any = {}): any {
   const checkpoints = new CheckpointService({ store, config, jobs, git, tasks, workspaces, locks, commands, operations });
   const rollbacks = new RollbackService({ store, config, jobs, git, locks, commands, workspaces, operations });
   const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces, rollbacks });
-  const recovery = new CrashRecovery({ store, config, jobs, workspaces, locks });
+  const recovery = new CrashRecovery({ store, config, jobs, workspaces, locks, git });
   return {
     config,
     store,

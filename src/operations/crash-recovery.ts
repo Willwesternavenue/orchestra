@@ -12,13 +12,15 @@ export class CrashRecovery {
   private readonly jobs: any;
   private readonly workspaces: any;
   private readonly locks: any;
+  private readonly git: any;
 
-  constructor(deps: { store: any; config: any; jobs: any; workspaces: any; locks: any }) {
+  constructor(deps: { store: any; config: any; jobs: any; workspaces: any; locks: any; git: any }) {
     this.store = deps.store;
     this.config = deps.config;
     this.jobs = deps.jobs;
     this.workspaces = deps.workspaces;
     this.locks = deps.locks;
+    this.git = deps.git;
   }
 
   private toHumanIntervention(jobId: string, reason: string, actor: string): void {
@@ -71,13 +73,12 @@ export class CrashRecovery {
         let action = 'human-intervention';
         try {
           const workspace = this.workspaces.get(op.job_id);
-          const head = this.store.db.prepare('SELECT current_commit FROM jobs WHERE id = ?').get(op.job_id)?.current_commit;
+          const head = this.git.revParse(workspace.repository_path);
           if (head && this.store.findValidCheckpointByCommit(op.job_id, head)) {
             this.store.updateOperation({ id: op.id, status: 'COMPLETED', current_step: 'recovered', result_json: null, updated_at: now(), completed_at: now(), error_code: null });
             handled.push({ operation_id: op.id, type: op.type, action: 'confirmed-complete' });
             continue;
           }
-          void workspace;
         } catch { /* fallthrough to intervention */ }
         this.toHumanIntervention(op.job_id, 'crash recovery: checkpoint operation interrupted (possible orphan commit)', actor);
         this.store.updateOperation({ id: op.id, status: 'COMPENSATION_REQUIRED', current_step: 'recovered', result_json: null, updated_at: now(), completed_at: now(), error_code: 'ORPHANED_BY_RESTART' });
