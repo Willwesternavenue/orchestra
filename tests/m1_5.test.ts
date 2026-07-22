@@ -740,6 +740,37 @@ test('H1/H2: RESUME is reason-gated and REPEATED_FAILURE requires ROLLBACK_AND_R
   } finally { h.close(); }
 });
 
+test('M1.5 API: ROLLBACK_AND_RESUME via HTTP forwards reason+additionalAttempts; RESUME without reason is 4xx', async () => {
+  const { startServer } = await import('../src/api/server.js');
+  const h = harness();
+  let server = null;
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), { actor: 'TEST', maxAttempts: 1 });
+    await h.app.runner.runJob(job.id, 'TEST'); // -> REPEATED_FAILURE HIR
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+
+    server = await startServer(h.app, 0);
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}/internal/orchestrator/jobs/${job.id}/resolutions`;
+    const headers = { 'content-type': 'application/json' };
+
+    // RESUME without reason must be a client error (4xx), not 500
+    const noReason = await fetch(base, { method: 'POST', headers, body: JSON.stringify({ resolution: 'RESUME' }) });
+    assert.ok(noReason.status >= 400 && noReason.status < 500, `expected 4xx, got ${noReason.status}`);
+
+    // ROLLBACK_AND_RESUME with the new fields succeeds -> job READY
+    const ok = await fetch(base, { method: 'POST', headers, body: JSON.stringify({ resolution: 'ROLLBACK_AND_RESUME', checkpoint_id: 'CP-0001', reason: 'OPERATOR_FIXED_EXTERNAL', additional_attempts: 1 }) });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, t1.id).max_attempts, 1);
+  } finally {
+    if (server) server.close();
+    h.close();
+  }
+});
+
 test('M1.5 operations: successful flows leave no open operations', async () => {
   const h = harness();
   try {

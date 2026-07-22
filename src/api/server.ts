@@ -61,6 +61,8 @@ export function createOrchestratorServer(app: any): any {
           return sendJson(res, 200, await app.runner.resolve(jobId, {
             resolution: body.resolution,
             checkpointId: body.checkpoint_id,
+            reason: body.reason,
+            additionalAttempts: body.additional_attempts,
             note: body.note,
             operator: actor
           }));

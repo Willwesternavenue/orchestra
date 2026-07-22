@@ -151,10 +151,10 @@ export class BuildRunner {
     if (resolution === 'RESUME') {
       const allowedReasons = ['PROCESS_RESTART', 'TRANSIENT_ENV_FAILURE', 'OPERATOR_FIXED_EXTERNAL'];
       if (!allowedReasons.includes(options.reason)) {
-        throw new Error(`RESUME requires reason (${allowedReasons.join(' | ')})`);
+        throw new Error(`RESUME reason is required and must be one of ${allowedReasons.join(', ')}`);
       }
       if (intervention.reason === 'REPEATED_FAILURE') {
-        throw new Error('RESUME is not allowed for REPEATED_FAILURE; use ROLLBACK_AND_RESUME with additionalAttempts');
+        throw new Error('RESUME is not allowed for a REPEATED_FAILURE intervention; a ROLLBACK_AND_RESUME with additional attempts is required');
       }
       if (intervention.task_id) {
         const task = this.tasks.get(jobId, intervention.task_id);

@@ -94,9 +94,9 @@ function handleActionClick(event) {
   const jobId = button.dataset.jobId;
   const action = button.dataset.action;
   if (action === 'res-resume') {
-    post(`/jobs/${jobId}/resolutions`, { resolution: 'RESUME', note: 'admin resume' });
+    post(`/jobs/${jobId}/resolutions`, { resolution: 'RESUME', reason: 'OPERATOR_FIXED_EXTERNAL', note: 'admin resume' });
   } else if (action === 'res-rollback') {
-    post(`/jobs/${jobId}/resolutions`, { resolution: 'ROLLBACK_AND_RESUME', checkpoint_id: el('cp-select').value, note: 'admin rollback' });
+    post(`/jobs/${jobId}/resolutions`, { resolution: 'ROLLBACK_AND_RESUME', checkpoint_id: el('cp-select').value, reason: 'OPERATOR_FIXED_EXTERNAL', additional_attempts: 1, note: 'admin rollback' });
   } else if (action === 'res-cancel') {
     post(`/jobs/${jobId}/resolutions`, { resolution: 'CANCEL', note: 'admin cancel' });
   } else if (action === 'resume') {
