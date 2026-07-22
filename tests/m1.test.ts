@@ -432,11 +432,19 @@ test('M1-AT-011: resolutions RESUME and CANCEL after escalation', async () => {
     await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
 
-    // RESUME: タスクは READY に戻り attempt リセット、Job は READY
-    let resolved = await h.app.runner.resolve(job.id, { resolution: 'RESUME', note: 'try again', operator: 'TEST' });
+    // RESUME は REPEATED_FAILURE には拒否される(理由を付けても)
+    await assert.rejects(
+      () => h.app.runner.resolve(job.id, { resolution: 'RESUME', reason: 'PROCESS_RESTART', note: 'try again', operator: 'TEST' }),
+      /REPEATED_FAILURE/
+    );
+    // 復帰は ROLLBACK_AND_RESUME(reason + additionalAttempts)で行う
+    let resolved = await h.app.runner.resolve(job.id, {
+      resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', reason: 'retry with fresh budget', additionalAttempts: 1, operator: 'TEST'
+    });
     assert.equal(resolved.status, 'READY');
-    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'PENDING');
     assert.equal(h.app.tasks.get(job.id, t1.id).attempt_count, 0);
+    assert.equal(h.app.tasks.get(job.id, t1.id).max_attempts, 1);
     assert.equal(h.app.store.latestOpenIntervention(job.id), null);
 
     // 再実行 → 再びエスカレーション → CANCEL で Job 終了
@@ -501,7 +509,7 @@ test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');
     assert.ok(existsSync(join(workspace_path, 'src/greet.js')));
     // roll back to SEED (CP-0001), older than t1's CP-0002
-    await h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'reset to seed', operator: 'TEST' });
+    await h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'reset to seed', reason: 'reset to seed', additionalAttempts: 1, operator: 'TEST' });
     // t1 must be reopened (its code was reset away), t2 readied, job READY
     assert.equal(h.app.jobs.get(job.id).status, 'READY');
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'PENDING');

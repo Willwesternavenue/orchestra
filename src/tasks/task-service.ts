@@ -43,13 +43,18 @@ export class TaskService {
     const fixture = readFixture(fixturePath);
     const id = `TASK-${String(this.store.nextTaskSeq(jobId)).padStart(3, '0')}`;
     const now = new Date().toISOString();
+    const dependencies = options.dependencies ?? [];
+    const existingIds = new Set(this.list(jobId).map((t) => t.id));
+    for (const dep of dependencies) {
+      if (!existingIds.has(dep)) throw new Error(`Dependency does not exist in this job: ${dep}`);
+    }
     return this.store.insertTask({
       job_id: jobId,
       id,
       type: 'FEATURE',
       title: fixture.title,
       status: 'PENDING',
-      dependencies: options.dependencies ?? [],
+      dependencies,
       allowed_write_globs: fixture.allowed_write_globs,
       forbidden_globs: fixture.forbidden_globs ?? [],
       completion_commands: [],

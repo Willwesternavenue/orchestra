@@ -15,6 +15,7 @@ import { parsePorcelain } from '../src/git/git-status-parser.js';
 import { runProcess } from '../src/commands/process-controller.js';
 import { CommandLogWriter } from '../src/commands/log-writer.js';
 import { CrashRecovery } from '../src/operations/crash-recovery.js';
+import { validateTaskGraph } from '../src/domain/task-graph.js';
 
 test('M1-AT-001/006/007: prepare creates atomic workspace, baseline commit/tag/checkpoint, ends at PLANNING', async () => {
   const h = harness();
@@ -670,6 +671,72 @@ test('M1.5 crash recovery: CHECKPOINT_CREATE with orphan commit -> HIR, with val
     recovery.recover('TEST');
     assert.equal(h.app.store.getOperation('OP-CKB').status, 'COMPLETED');
     assert.notEqual(h.app.jobs.get(jobB.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+  } finally { h.close(); }
+});
+
+test('M1.5 task graph: self/unknown/cycle detection', () => {
+  assert.deepEqual(validateTaskGraph([{ id: 'A', dependencies: [] }, { id: 'B', dependencies: ['A'] }]), []);
+  assert.ok(validateTaskGraph([{ id: 'A', dependencies: ['A'] }]).some((e) => /self/i.test(e)));
+  assert.ok(validateTaskGraph([{ id: 'A', dependencies: ['NOPE'] }]).some((e) => /unknown/i.test(e)));
+  assert.ok(validateTaskGraph([{ id: 'A', dependencies: ['B'] }, { id: 'B', dependencies: ['A'] }]).some((e) => /cycle/i.test(e)));
+});
+
+test('H3: runner escalates TASK_GRAPH_BLOCKED instead of silent exit', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    // 検証を迂回して循環依存を直接挿入(将来の Planner バグへの安全網を検証)
+    const now = new Date().toISOString();
+    for (const [id, dep] of [['TASK-001', 'TASK-002'], ['TASK-002', 'TASK-001']]) {
+      h.app.store.insertTask({
+        job_id: job.id, id, type: 'FEATURE', title: id, status: 'PENDING',
+        dependencies: [dep], allowed_write_globs: ['src/**'], forbidden_globs: [],
+        completion_commands: [], command_ids: ['verify_tests'], fixture_path: null,
+        max_attempts: 3, attempt_count: 0, cost_budget: null, actual_cost: 0,
+        checkpoint_id: null, created_at: now, updated_at: now
+      }, { job_id: job.id, task_id: id, type: 'TASK_CREATED', actor: 'TEST', timestamp: now, metadata: {} });
+    }
+    const result = await h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(result.job.status, 'HUMAN_INTERVENTION_REQUIRED');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('TASK_GRAPH_BLOCKED'));
+    assert.equal(h.app.store.latestOpenIntervention(job.id).reason, 'TASK_GRAPH_BLOCKED');
+  } finally { h.close(); }
+});
+
+test('H1/H2: RESUME is reason-gated and REPEATED_FAILURE requires ROLLBACK_AND_RESUME with additional attempts', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), { actor: 'TEST', maxAttempts: 1 });
+    await h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+
+    // REPEATED_FAILURE への RESUME は理由があっても拒否
+    await assert.rejects(
+      () => h.app.runner.resolve(job.id, { resolution: 'RESUME', reason: 'PROCESS_RESTART', operator: 'TEST' }),
+      /REPEATED_FAILURE/
+    );
+    // 理由なし RESUME も拒否
+    await assert.rejects(
+      () => h.app.runner.resolve(job.id, { resolution: 'RESUME', operator: 'TEST' }),
+      /reason/i
+    );
+    // additionalAttempts なしの ROLLBACK_AND_RESUME は拒否
+    await assert.rejects(
+      () => h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'x', operator: 'TEST' }),
+      /additional/i
+    );
+    // 正しい ROLLBACK_AND_RESUME: 予算1回で再走 → 再失敗 → 再エスカレーション(予算消費を証明)
+    await h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', reason: 'retry with fresh budget', additionalAttempts: 1, note: 'test', operator: 'TEST' });
+    assert.equal(h.app.jobs.get(job.id).status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, t1.id).max_attempts, 1);
+    assert.equal(h.app.tasks.get(job.id, t1.id).attempt_count, 0);
+    await h.app.runner.runJob(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    assert.equal(h.app.tasks.get(job.id, t1.id).attempt_count, 1);
   } finally { h.close(); }
 });
 

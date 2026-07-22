@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { randomUUID } from 'node:crypto';
+import { validateTaskGraph } from '../domain/task-graph.js';
 
 const HALT_STATUSES = new Set([
   'PAUSED', 'CLOCK_STOPPED', 'HUMAN_INTERVENTION_REQUIRED',
@@ -45,6 +46,20 @@ export class BuildRunner {
             actor, timestamp: new Date().toISOString(),
             metadata: { completed_tasks: completed }
           });
+        } else {
+          const stuck = this.tasks.list(jobId).filter((t: any) => t.status === 'PENDING' || t.status === 'BLOCKED');
+          if (stuck.length > 0) {
+            const now = new Date().toISOString();
+            this.store.insertEvent({ id: `EVT-${randomUUID()}`, job_id: jobId, type: 'TASK_GRAPH_BLOCKED', actor, timestamp: now, metadata: { stuck_tasks: stuck.map((t: any) => t.id), errors: validateTaskGraph(this.tasks.list(jobId)) } });
+            this.store.insertIntervention({
+              id: `HI-${randomUUID()}`, job_id: jobId, task_id: stuck[0].id, reason: 'TASK_GRAPH_BLOCKED',
+              resolution: null, checkpoint_id: null, direct_code_edit: 0,
+              note: `unrunnable tasks: ${stuck.map((t: any) => t.id).join(', ')}`, operator: null,
+              created_at: now, resolved_at: null
+            }, { id: `EVT-${randomUUID()}`, job_id: jobId, type: 'HUMAN_INTERVENTION', actor, timestamp: now, metadata: { reason: 'TASK_GRAPH_BLOCKED' } });
+            this.jobs.transition(jobId, 'HUMAN_INTERVENTION_REQUIRED', { actor, reason: 'task graph blocked' });
+            escalated = 'TASK_GRAPH';
+          }
         }
         break;
       }
@@ -134,14 +149,30 @@ export class BuildRunner {
     const now = new Date().toISOString();
 
     if (resolution === 'RESUME') {
-      this.tasks.setStatus(jobId, intervention.task_id, 'READY', { actor: operator, metadata: { resolution } });
-      this.tasks.resetAttempts(jobId, intervention.task_id);
-      this.jobs.transition(jobId, 'READY', { actor: operator, reason: note ?? 'resolution: RESUME' });
+      const allowedReasons = ['PROCESS_RESTART', 'TRANSIENT_ENV_FAILURE', 'OPERATOR_FIXED_EXTERNAL'];
+      if (!allowedReasons.includes(options.reason)) {
+        throw new Error(`RESUME requires reason (${allowedReasons.join(' | ')})`);
+      }
+      if (intervention.reason === 'REPEATED_FAILURE') {
+        throw new Error('RESUME is not allowed for REPEATED_FAILURE; use ROLLBACK_AND_RESUME with additionalAttempts');
+      }
+      if (intervention.task_id) {
+        const task = this.tasks.get(jobId, intervention.task_id);
+        if (task.status === 'ESCALATED') {
+          this.tasks.setStatus(jobId, intervention.task_id, 'READY', { actor: operator, metadata: { resolution, reason: options.reason } });
+        }
+      }
+      this.jobs.transition(jobId, 'READY', { actor: operator, reason: `resolution: RESUME (${options.reason})` });
     } else if (resolution === 'ROLLBACK_AND_RESUME') {
       if (!checkpointId) throw new Error('checkpointId is required for ROLLBACK_AND_RESUME');
+      const additionalAttempts = Number(options.additionalAttempts);
+      if (!Number.isInteger(additionalAttempts) || additionalAttempts <= 0) {
+        throw new Error('additionalAttempts (positive integer) is required for ROLLBACK_AND_RESUME');
+      }
+      if (!options.reason) throw new Error('reason is required for ROLLBACK_AND_RESUME');
       await this.rollbacks.rollback({
         jobId, checkpointId, taskId: intervention.task_id, attempt: 'resolution', actor: operator,
-        reason: note ?? 'resolution: ROLLBACK_AND_RESUME'
+        reason: options.reason
       });
       const checkpoint = this.store.getCheckpoint(jobId, checkpointId);
       this.store.updateJobGitInfo({
@@ -151,20 +182,22 @@ export class BuildRunner {
       // ロールバック対象より新しい checkpoint を持つタスクは、コードがワークスペースから
       // 消えたのに COMMITTED のまま残ってしまう。nextRunnable/allCommitted が二度と
       // 拾わなくなるため(サイレントな作業消失)、PENDING に巻き戻して再実行対象にする。
-      // intervention 対象タスク自身は ESCALATED→READY が合法な遷移だが、その依存先が
-      // 上記でロールバックされていた場合は直接 READY にすると依存順序を破るため、
-      // 同じく reopen() で PENDING に落とし、nextRunnable の依存判定に委ねる
-      // (checkpoint_id が一致していても二重処理にならないよう Set で重複排除する)。
+      // intervention 対象タスク自身は別途 reopen + attempt budget 更新を行うため、
+      // このループでは二重 reopen しないようスキップする。
       const toReopen = new Set<string>();
       for (const task of this.tasks.list(jobId)) {
+        if (task.id === intervention.task_id) continue;
         if (task.checkpoint_id && task.checkpoint_id > checkpointId) toReopen.add(task.id);
       }
-      toReopen.add(intervention.task_id);
 
       for (const taskId of toReopen) {
         this.tasks.reopen(jobId, taskId, operator, { reason: 'rollback_and_resume', checkpoint_id: checkpointId });
       }
-      this.jobs.transition(jobId, 'READY', { actor: operator, reason: note ?? 'resolution: ROLLBACK_AND_RESUME' });
+      if (intervention.task_id) {
+        this.tasks.reopen(jobId, intervention.task_id, operator, { resolution });
+        this.store.updateTaskAttemptBudget(jobId, intervention.task_id, additionalAttempts);
+      }
+      this.jobs.transition(jobId, 'READY', { actor: operator, reason: `resolution: ROLLBACK_AND_RESUME (${options.reason})` });
     } else if (resolution === 'CANCEL') {
       this.jobs.cancel(jobId, note ?? 'resolution: CANCEL', operator);
     } else {

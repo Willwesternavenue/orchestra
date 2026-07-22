@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createApplication } from './app.js';
 import { JOB_STATUSES, allowedTransitions } from './domain/job.js';
+import { validateTaskGraph } from './domain/task-graph.js';
 
 function output(value: any): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -29,11 +30,12 @@ function parseArgs(args: string[]): { positionals: string[]; flags: Record<strin
     }
     const key = token.slice(2);
     const next = args[i + 1];
-    if (next && !next.startsWith('--')) {
-      flags[key] = next;
-      i += 1;
+    const value = next && !next.startsWith('--') ? next : true;
+    if (next && !next.startsWith('--')) i += 1;
+    if (Object.prototype.hasOwnProperty.call(flags, key)) {
+      flags[key] = [].concat(flags[key], value);
     } else {
-      flags[key] = true;
+      flags[key] = value;
     }
   }
   return { positionals, flags };
@@ -60,11 +62,12 @@ function help(): void {
   process.stdout.write(`  workspace:validate <job-id>\n`);
   process.stdout.write(`  task:create <job-id> --fixture <path> [--max-attempts <n>] [--depends <id,id>]\n`);
   process.stdout.write(`  task:list <job-id>\n`);
+  process.stdout.write(`  fixture-plan:apply <job-id> --fixture <path> [--fixture <path> ...] [--max-attempts <n>]\n`);
   process.stdout.write(`  checkpoint:list <job-id>\n`);
   process.stdout.write(`  job:run <job-id>\n`);
   process.stdout.write(`  command:run <job-id> <command-id>\n`);
   process.stdout.write(`  command:get <command-run-id>\n`);
-  process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--note <text>]\n`);
+  process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--reason <text>] [--additional-attempts <n>] [--note <text>]\n`);
   process.stdout.write(`  rollback <job-id> <checkpoint-id> [--reason <text>]\n`);
   process.stdout.write(`  serve [--port <n>]\n`);
   process.stdout.write(`  template:hash <template-id>\n`);
@@ -159,6 +162,24 @@ async function main(): Promise<void> {
       case 'task:list':
         output(app.tasks.list(required(positionals[0], 'job-id')));
         break;
+      case 'fixture-plan:apply': {
+        const jobId = required(positionals[0], 'job-id');
+        const fixtures = [].concat(flags.fixture ?? []);
+        if (fixtures.length === 0 || fixtures.some((f) => typeof f !== 'string')) throw new Error('--fixture <path> is required (repeatable)');
+        if (app.jobs.get(jobId).status !== 'PLANNING') throw new Error('fixture-plan:apply requires job status PLANNING');
+        const created = [];
+        for (const fixturePath of fixtures) {
+          created.push(app.tasks.createFromFixture(jobId, resolve(String(fixturePath)), {
+            actor: 'CLI',
+            dependencies: created.length > 0 ? [created[created.length - 1].id] : [],
+            maxAttempts: typeof flags['max-attempts'] === 'string' ? Number(flags['max-attempts']) : undefined
+          }));
+        }
+        const graphErrors = validateTaskGraph(app.tasks.list(jobId));
+        if (graphErrors.length > 0) throw new Error(`Task graph invalid: ${graphErrors.join('; ')}`);
+        output({ job: app.jobs.transition(jobId, 'READY', { reason: 'fixture plan applied (M1 stand-in for planning)' }), tasks: created });
+        break;
+      }
       case 'checkpoint:list':
         output(app.store.listCheckpoints(required(positionals[0], 'job-id')));
         break;
@@ -179,7 +200,9 @@ async function main(): Promise<void> {
         output(await app.runner.resolve(required(positionals[0], 'job-id'), {
           resolution: String(flags.resolution ?? ''),
           checkpointId: stringFlag(flags.checkpoint),
-          note: stringFlag(flags.note)
+          note: stringFlag(flags.note),
+          reason: stringFlag(flags.reason),
+          additionalAttempts: typeof flags['additional-attempts'] === 'string' ? Number(flags['additional-attempts']) : undefined
         }));
         break;
       case 'rollback':
