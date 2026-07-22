@@ -16,8 +16,8 @@
     "tests/**"
   ],
   "forbidden_globs": [],
-  "completion_commands": [
-    "node --check src/greet.js",
-    "node --test tests/*.test.js"
+  "command_ids": [
+    "check_greet",
+    "verify_tests"
   ]
 }

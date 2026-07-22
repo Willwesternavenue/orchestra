@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { resolve } from 'node:path';
+import { resolve, join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { createApplication } from './app.js';
 import { JOB_STATUSES, allowedTransitions } from './domain/job.js';
+import { validateTaskGraph } from './domain/task-graph.js';
 
 function output(value: any): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -28,11 +30,12 @@ function parseArgs(args: string[]): { positionals: string[]; flags: Record<strin
     }
     const key = token.slice(2);
     const next = args[i + 1];
-    if (next && !next.startsWith('--')) {
-      flags[key] = next;
-      i += 1;
+    const value = next && !next.startsWith('--') ? next : true;
+    if (next && !next.startsWith('--')) i += 1;
+    if (Object.prototype.hasOwnProperty.call(flags, key)) {
+      flags[key] = [].concat(flags[key], value);
     } else {
-      flags[key] = true;
+      flags[key] = value;
     }
   }
   return { positionals, flags };
@@ -52,14 +55,24 @@ function help(): void {
   process.stdout.write(`  job:resume <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:cancel <job-id> [--reason <text>]\n`);
   process.stdout.write(`  job:events <job-id>\n`);
-  process.stdout.write(`  workspace:create <job-id>\n`);
+  process.stdout.write(`  job:validate <job-id>\n`);
+  process.stdout.write(`  recover\n`);
+  process.stdout.write(`  workspace:prepare <job-id>\n`);
+  process.stdout.write(`  workspace:get <job-id>\n`);
+  process.stdout.write(`  workspace:validate <job-id>\n`);
   process.stdout.write(`  task:create <job-id> --fixture <path> [--max-attempts <n>] [--depends <id,id>]\n`);
   process.stdout.write(`  task:list <job-id>\n`);
+  process.stdout.write(`  fixture-plan:apply <job-id> --fixture <path> [--fixture <path> ...] [--max-attempts <n>]\n`);
   process.stdout.write(`  checkpoint:list <job-id>\n`);
   process.stdout.write(`  job:run <job-id>\n`);
-  process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--note <text>]\n`);
+  process.stdout.write(`  command:run <job-id> <command-id>\n`);
+  process.stdout.write(`  command:get <command-run-id>\n`);
+  process.stdout.write(`  job:resolve <job-id> --resolution <RESUME|ROLLBACK_AND_RESUME|CANCEL> [--checkpoint <id>] [--reason <text>] [--additional-attempts <n>] [--note <text>]\n`);
+  process.stdout.write(`  rollback <job-id> <checkpoint-id> [--reason <text>]\n`);
   process.stdout.write(`  serve [--port <n>]\n`);
-  process.stdout.write(`  m1:demo\n`);
+  process.stdout.write(`  template:hash <template-id>\n`);
+  process.stdout.write(`  m1:demo:happy\n`);
+  process.stdout.write(`  m1:demo:exception\n`);
   process.stdout.write(`  statuses\n`);
   process.stdout.write(`  demo\n`);
 }
@@ -119,8 +132,24 @@ async function main(): Promise<void> {
       case 'job:events':
         output(app.jobs.events(required(positionals[0], 'job-id')));
         break;
-      case 'workspace:create':
-        output(app.workspaces.create(required(positionals[0], 'job-id')));
+      case 'job:validate': {
+        const jobId = required(positionals[0], 'job-id');
+        app.jobs.transition(jobId, 'INPUT_VALIDATING', { reason: 'job:validate' });
+        output(app.jobs.transition(jobId, 'WORKSPACE_PREPARING', { reason: 'input validated' }));
+        break;
+      }
+      case 'recover':
+        output(app.recovery.recover());
+        break;
+      case 'workspace:prepare':
+        app.recovery.recover();
+        output(await app.workspaces.prepare(required(positionals[0], 'job-id')));
+        break;
+      case 'workspace:get':
+        output(app.workspaces.get(required(positionals[0], 'job-id')));
+        break;
+      case 'workspace:validate':
+        output(app.workspaces.validate(required(positionals[0], 'job-id')));
         break;
       case 'task:create': {
         const fixture = flags.fixture;
@@ -134,48 +163,126 @@ async function main(): Promise<void> {
       case 'task:list':
         output(app.tasks.list(required(positionals[0], 'job-id')));
         break;
+      case 'fixture-plan:apply': {
+        const jobId = required(positionals[0], 'job-id');
+        const fixtures = [].concat(flags.fixture ?? []);
+        if (fixtures.length === 0 || fixtures.some((f) => typeof f !== 'string')) throw new Error('--fixture <path> is required (repeatable)');
+        if (app.jobs.get(jobId).status !== 'PLANNING') throw new Error('fixture-plan:apply requires job status PLANNING');
+        const created = [];
+        for (const fixturePath of fixtures) {
+          created.push(app.tasks.createFromFixture(jobId, resolve(String(fixturePath)), {
+            actor: 'CLI',
+            dependencies: created.length > 0 ? [created[created.length - 1].id] : [],
+            maxAttempts: typeof flags['max-attempts'] === 'string' ? Number(flags['max-attempts']) : undefined
+          }));
+        }
+        const graphErrors = validateTaskGraph(app.tasks.list(jobId));
+        if (graphErrors.length > 0) throw new Error(`Task graph invalid: ${graphErrors.join('; ')}`);
+        output({ job: app.jobs.transition(jobId, 'READY', { reason: 'fixture plan applied (M1 stand-in for planning)' }), tasks: created });
+        break;
+      }
       case 'checkpoint:list':
         output(app.store.listCheckpoints(required(positionals[0], 'job-id')));
         break;
       case 'job:run':
-        output(app.runner.runJob(required(positionals[0], 'job-id')));
+        app.recovery.recover();
+        output(await app.runner.runJob(required(positionals[0], 'job-id')));
+        break;
+      case 'command:run': {
+        const jobId = required(positionals[0], 'job-id');
+        const commandId = required(positionals[1], 'command-id');
+        output(await app.commands.run({ jobId, workspace: app.workspaces.get(jobId), commandId, actor: 'CLI' }));
+        break;
+      }
+      case 'command:get':
+        output(app.commands.get(required(positionals[0], 'command-run-id')));
         break;
       case 'job:resolve':
-        output(app.runner.resolve(required(positionals[0], 'job-id'), {
+        output(await app.runner.resolve(required(positionals[0], 'job-id'), {
           resolution: String(flags.resolution ?? ''),
           checkpointId: stringFlag(flags.checkpoint),
-          note: stringFlag(flags.note)
+          note: stringFlag(flags.note),
+          reason: stringFlag(flags.reason),
+          additionalAttempts: typeof flags['additional-attempts'] === 'string' ? Number(flags['additional-attempts']) : undefined
         }));
         break;
+      case 'rollback':
+        output(await app.rollbacks.rollback({
+          jobId: required(positionals[0], 'job-id'),
+          checkpointId: required(positionals[1], 'checkpoint-id'),
+          actor: 'CLI',
+          reason: String(flags.reason ?? 'manual rollback')
+        }));
+        break;
+      case 'template:hash': {
+        const templateId = required(positionals[0], 'template-id');
+        const { computeTemplateHash } = await import('./workspace/template-validator.js');
+        const manifestPath = resolve(process.cwd(), 'templates', templateId, 'template-manifest.json');
+        const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+        const repositoryPath = resolve(process.cwd(), 'templates', templateId, manifest.repository_root ?? 'repository');
+        output({ template_id: templateId, content_sha256: computeTemplateHash(repositoryPath, manifest.template_version) });
+        break;
+      }
       case 'serve': {
         const { startServer } = await import('./api/server.js');
         const port = typeof flags.port === 'string' ? Number(flags.port) : 4600;
-        const server = await startServer(app, port);
+        const { server, token } = await startServer(app, port);
         keepAlive = true;
-        output({ status: 'listening', url: `http://127.0.0.1:${server.address().port}/admin` });
+        output({ status: 'listening', url: `http://127.0.0.1:${server.address().port}/admin`, admin_token: token });
         break;
       }
-      case 'm1:demo': {
-        const { startServer } = await import('./api/server.js');
+      case 'm1:demo:happy': {
+        app.recovery.recover();
         const requestPath = resolve(process.cwd(), 'examples/m1-build-request.json');
         const job = app.jobs.createFromFile(requestPath, 'M1_DEMO');
-        const { workspace_path } = app.workspaces.create(job.id, 'M1_DEMO');
+        app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'M1_DEMO', reason: 'demo' });
+        app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'M1_DEMO', reason: 'demo' });
+        const ws = await app.workspaces.prepare(job.id, 'M1_DEMO');
         const t1 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-1-greet.json'), { actor: 'M1_DEMO' });
-        const t2 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-2-farewell.json'), {
-          actor: 'M1_DEMO', dependencies: [t1.id]
-        });
-        const t3 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-3-broken.json'), {
-          actor: 'M1_DEMO', dependencies: [t1.id, t2.id], maxAttempts: 2
-        });
+        const t2 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-2-farewell.json'), { actor: 'M1_DEMO', dependencies: [t1.id] });
+        app.jobs.transition(job.id, 'READY', { actor: 'M1_DEMO', reason: 'fixture plan applied' });
+        const runResult = await app.runner.runJob(job.id, 'M1_DEMO');
 
-        const runResult = app.runner.runJob(job.id, 'M1_DEMO');
+        // 破壊 → rollback → 検証(§19.5 手順 8〜12)
+        const { writeFileSync: wf, mkdirSync: mk } = await import('node:fs');
+        wf(join(ws.repository_path, 'src/greet.js'), 'broken by demo\n');
+        mk(join(ws.repository_path, 'demo-junk/nested'), { recursive: true });
+        wf(join(ws.repository_path, 'demo-junk/nested/file.txt'), 'junk');
+        wf(join(ws.repository_path, '.orchestrator-test-db/schema-version.txt'), 'corrupted-by-demo');
+        const latest = app.store.latestCheckpoint(job.id);
+        const rollbackRun = await app.rollbacks.rollback({ jobId: job.id, checkpointId: latest.checkpoint_id, actor: 'M1_DEMO', reason: 'happy path rollback verification' });
 
-        // 人間介入を HTTP API 経由で解決(管理画面と同じ経路)
-        const server = await startServer(app, 0);
+        output({
+          job: app.jobs.get(job.id),
+          run_result: { completed: runResult.completed, escalated: runResult.escalated },
+          tasks: app.tasks.list(job.id),
+          checkpoints: app.store.listCheckpoints(job.id),
+          rollback_run: rollbackRun,
+          workspace: app.store.getWorkspaceByJob(job.id),
+          worktree_clean: app.git.statusEntries(ws.repository_path).filter((e) => !e.path.startsWith('.orchestrator-test-db')).length === 0,
+          git_log: app.git.logOneline(ws.repository_path),
+          event_types: app.jobs.events(job.id).map((e) => e.type)
+        });
+        break;
+      }
+      case 'm1:demo:exception': {
+        app.recovery.recover();
+        const requestPath = resolve(process.cwd(), 'examples/m1-build-request.json');
+        const job = app.jobs.createFromFile(requestPath, 'M1_DEMO');
+        app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'M1_DEMO', reason: 'demo' });
+        app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'M1_DEMO', reason: 'demo' });
+        await app.workspaces.prepare(job.id, 'M1_DEMO');
+        const t1 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-1-greet.json'), { actor: 'M1_DEMO' });
+        const t3 = app.tasks.createFromFixture(job.id, resolve('examples/m1-fixtures/fixture-3-broken.json'), { actor: 'M1_DEMO', dependencies: [t1.id], maxAttempts: 2 });
+        app.jobs.transition(job.id, 'READY', { actor: 'M1_DEMO', reason: 'fixture plan applied' });
+        const runResult = await app.runner.runJob(job.id, 'M1_DEMO');
+
+        const { startServer } = await import('./api/server.js');
+        const { server, token } = await startServer(app, 0);
         const port = server.address().port;
         const response = await fetch(`http://127.0.0.1:${port}/internal/orchestrator/jobs/${job.id}/resolutions`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'x-orch-token': token },
           body: JSON.stringify({ resolution: 'CANCEL', note: 'M1 demo: cancel intentionally broken task' })
         });
         const resolved = await response.json();
@@ -185,10 +292,9 @@ async function main(): Promise<void> {
           job: resolved,
           run_result: { completed: runResult.completed, escalated: runResult.escalated },
           tasks: app.tasks.list(job.id),
-          checkpoints: app.store.listCheckpoints(job.id),
           interventions: app.store.listInterventions(job.id),
-          event_types: app.jobs.events(job.id).map((event) => event.type),
-          git_log: app.git.logOneline(workspace_path)
+          rollback_runs: app.store.listRollbackRuns(job.id).map((r) => r.status),
+          event_types: app.jobs.events(job.id).map((e) => e.type)
         });
         break;
       }

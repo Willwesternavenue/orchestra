@@ -1,5 +1,8 @@
 // @ts-nocheck
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { OrchestratorError } from '../domain/errors.js';
+import { parsePorcelain } from './git-status-parser.js';
 
 const CANDIDATE_BINARIES = ['git', '/opt/homebrew/bin/git', '/usr/local/bin/git'];
 let cachedBinary: string | null = null;
@@ -31,9 +34,13 @@ export function resolveGitBinary(config: any = {}): string {
 
 export class GitRunner {
   binary: string;
+  userName: string;
+  userEmail: string;
 
   constructor(config: any = {}) {
     this.binary = resolveGitBinary(config);
+    this.userName = config?.git?.user_name ?? 'Orchestrator Bot';
+    this.userEmail = config?.git?.user_email ?? 'orchestrator@local.invalid';
   }
 
   run(cwd: string, args: string[], opts: any = {}): any {
@@ -69,7 +76,16 @@ export class GitRunner {
   }
 
   commit(cwd: string, message: string): void {
-    this.run(cwd, ['-c', 'user.name=orchestrator', '-c', 'user.email=orchestrator@local', 'commit', '-m', message]);
+    this.run(cwd, ['-c', `user.name=${this.userName}`, '-c', `user.email=${this.userEmail}`, 'commit', '-m', message]);
+  }
+
+  configUser(cwd: string): void {
+    this.run(cwd, ['config', 'user.name', this.userName]);
+    this.run(cwd, ['config', 'user.email', this.userEmail]);
+  }
+
+  treeSha(cwd: string): string {
+    return this.run(cwd, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
   }
 
   revParse(cwd: string, ref = 'HEAD'): string {
@@ -78,6 +94,23 @@ export class GitRunner {
 
   statusPorcelain(cwd: string): string[] {
     return this.run(cwd, ['status', '--porcelain']).stdout.split('\n').filter((line) => line.trim() !== '');
+  }
+
+  statusEntries(cwd: string): any[] {
+    return parsePorcelain(this.run(cwd, ['status', '--porcelain']).stdout);
+  }
+
+  assertCommitState(cwd: string, expectedBranch: string): void {
+    const branch = this.run(cwd, ['branch', '--show-current']).stdout.trim();
+    if (branch === '') throw new OrchestratorError('GIT_DIRTY', 'Repository is in detached HEAD state');
+    if (branch !== expectedBranch) throw new OrchestratorError('GIT_WRONG_BRANCH', `Expected branch ${expectedBranch}, found ${branch}`);
+    const gitDir = this.run(cwd, ['rev-parse', '--git-dir']).stdout.trim();
+    const absGitDir = gitDir.startsWith('/') ? gitDir : `${cwd}/${gitDir}`;
+    for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply']) {
+      if (existsSync(`${absGitDir}/${marker}`)) {
+        throw new OrchestratorError('GIT_DIRTY', `Repository has an in-progress operation: ${marker}`);
+      }
+    }
   }
 
   diffHead(cwd: string): string {

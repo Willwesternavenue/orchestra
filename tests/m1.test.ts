@@ -5,16 +5,14 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApplication } from '../src/app.js';
+import { writeTemplatePackage, prepareReadyWorkspace } from './helpers.js';
 import { assertTaskTransition, canTaskTransition, TASK_STATUSES } from '../src/domain/task.js';
 import { matchesAny, matchesGlob } from '../src/domain/glob.js';
 import { GitRunner, resolveGitBinary } from '../src/git/git-runner.js';
-import { CommandRunner } from '../src/commands/command-runner.js';
 
 export function harness() {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-m1-'));
   mkdirSync(join(root, 'config'), { recursive: true });
-  mkdirSync(join(root, 'templates', 'm1-fixture-sample', 'src'), { recursive: true });
-  mkdirSync(join(root, 'templates', 'm1-fixture-sample', 'tests'), { recursive: true });
   mkdirSync(join(root, 'examples', 'm1-fixtures'), { recursive: true });
 
   writeFileSync(join(root, 'config/default.json'), JSON.stringify({
@@ -33,18 +31,20 @@ export function harness() {
       usd_jpy_rate: 160,
       rate_source: 'test-config'
     },
-    git: { binary: 'git' }
+    git: { binary: 'git', user_name: 'Orchestrator Bot', user_email: 'orchestrator@local.invalid' },
+    locks: { ttl_seconds: 60, heartbeat_seconds: 10 },
+    workspace: { root_dir: 'workspaces', temporary_dir: 'tmp', retention_days: 14 },
+    commands: {
+      log_dir: 'command-logs',
+      default_timeout_seconds: 120,
+      termination_grace_seconds: 5,
+      max_log_bytes: 10485760,
+      allowed_executables: ['git', 'node', 'npm', 'npx']
+    }
   }, null, 2));
 
-  // M1 サンプルテンプレート(依存ゼロの極小 Node パッケージ)
-  writeFileSync(join(root, 'templates/m1-fixture-sample/package.json'), JSON.stringify({
-    name: 'm1-fixture-sample', private: true, type: 'module'
-  }, null, 2));
-  writeFileSync(join(root, 'templates/m1-fixture-sample/src/index.js'),
-    'export function add(a, b) {\n  return a + b;\n}\n');
-  writeFileSync(join(root, 'templates/m1-fixture-sample/tests/index.test.js'),
-    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/index.js';\n\ntest('add', () => {\n  assert.equal(add(1, 2), 3);\n});\n");
-  writeFileSync(join(root, 'templates/m1-fixture-sample/network-allowlist.json'), JSON.stringify({ hosts: [] }));
+  // M1 サンプルテンプレート(パッケージ形式で生成)
+  writeTemplatePackage(root, 'm1-fixture-sample');
   writeFileSync(join(root, 'examples/project_spec.json'), JSON.stringify({
     schema_version: '0.1', project: { id: 'PRJ-M1' }, acceptance_tests: [], out_of_scope: []
   }));
@@ -59,7 +59,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --check src/greet.js', 'node --test tests/*.test.js']
+    command_ids: ['check_greet', 'verify_tests']
   }, null, 2));
   writeFileSync(join(root, 'examples/m1-fixtures/fixture-farewell.json'), JSON.stringify({
     fixture_version: '0.1',
@@ -70,7 +70,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --test tests/*.test.js']
+    command_ids: ['verify_tests']
   }, null, 2));
   writeFileSync(join(root, 'examples/m1-fixtures/fixture-broken.json'), JSON.stringify({
     fixture_version: '0.1',
@@ -80,7 +80,7 @@ export function harness() {
     ],
     allowed_write_globs: ['src/**', 'tests/**'],
     forbidden_globs: [],
-    completion_commands: ['node --test tests/*.test.js']
+    command_ids: ['verify_tests']
   }, null, 2));
 
   const app = createApplication({ cwd: root, homeDir: '.data' });
@@ -167,6 +167,7 @@ test('M1 task state machine allows spec transitions and rejects others', () => {
   assert.ok(canTaskTransition('VERIFYING', 'PASSED'));
   assert.ok(canTaskTransition('VERIFYING', 'FAILED'));
   assert.ok(canTaskTransition('PASSED', 'COMMITTED'));
+  assert.ok(canTaskTransition('PASSED', 'FAILED'));
   assert.ok(canTaskTransition('FAILED', 'READY'));
   assert.ok(canTaskTransition('FAILED', 'ESCALATED'));
   assert.ok(canTaskTransition('ESCALATED', 'READY'));
@@ -215,80 +216,11 @@ test('M1 git runner resolves a working binary and performs basic operations', ()
   }
 });
 
-test('M1-AT-005/006: command allowlist denial and timeout enforcement', () => {
+test('M1 task service: fixture task creation, ordering, and scope-checked apply', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const runner = new CommandRunner(h.app.store, h.app.config);
-
-    const denied = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: 'rm -rf /', timeoutSeconds: 5,
-      allowedCommands: ['node --version'], actor: 'TEST'
-    });
-    assert.equal(denied.status, 'DENIED');
-
-    const ok = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: 'node --version', timeoutSeconds: 5,
-      allowedCommands: ['node --version'], actor: 'TEST'
-    });
-    assert.equal(ok.status, 'OK');
-    assert.equal(ok.exitCode, 0);
-    assert.match(ok.stdout, /^v\d+/);
-
-    const timedOut = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: 'node --eval setInterval(()=>{},1000)', timeoutSeconds: 1,
-      allowedCommands: ['node --eval'], actor: 'TEST'
-    });
-    assert.equal(timedOut.status, 'TIMEOUT');
-
-    const signalKilled = runner.run({
-      jobId: job.id, taskId: 'TASK-001', cwd: h.root,
-      command: "node --eval process.kill(process.pid,'SIGTERM')", timeoutSeconds: 5,
-      allowedCommands: ['node --eval'], actor: 'TEST'
-    });
-    assert.equal(signalKilled.status, 'FAILED');
-
-    const types = h.app.jobs.events(job.id).map((event) => event.type);
-    assert.ok(types.includes('TOOL_CALL_DENIED'));
-    assert.ok(types.includes('TOOL_CALL_ALLOWED'));
-  } finally { h.close(); }
-});
-
-test('M1-AT-001: workspace created from template with branch, tag, and SEED checkpoint', () => {
-  const h = harness();
-  try {
-    const job = h.app.jobs.create(h.request());
-    const { job: updated, workspace_path } = h.app.workspaces.create(job.id, 'TEST');
-
-    assert.equal(updated.status, 'READY');
-    assert.equal(updated.branch_name, `build/${job.id}`);
-    assert.match(updated.current_commit, /^[0-9a-f]{40}$/);
-    assert.ok(existsSync(join(workspace_path, 'package.json')));
-    assert.ok(existsSync(join(workspace_path, 'src/index.js')));
-    assert.ok(existsSync(join(workspace_path, '.git')));
-
-    const checkpoints = h.app.store.listCheckpoints(job.id);
-    assert.equal(checkpoints.length, 1);
-    assert.equal(checkpoints[0].checkpoint_id, 'CP-0001');
-    assert.equal(checkpoints[0].gate_status, 'SEED');
-    assert.equal(checkpoints[0].commit_sha, updated.current_commit);
-
-    const types = h.app.jobs.events(job.id).map((event) => event.type);
-    assert.ok(types.includes('WORKSPACE_CREATED'));
-    assert.ok(types.includes('CHECKPOINT_CREATED'));
-
-    assert.throws(() => h.app.workspaces.create(job.id, 'TEST'), /already exists|cannot be created/);
-  } finally { h.close(); }
-});
-
-test('M1 task service: fixture task creation, ordering, and scope-checked apply', () => {
-  const h = harness();
-  try {
-    const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
 
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     assert.equal(t1.id, 'TASK-001');
@@ -317,7 +249,7 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
       fixture_version: '0.1', title: 'escape attempt',
       files: [{ path: 'orchestrator/hack.js', content: 'x' }],
       allowed_write_globs: ['src/**'], forbidden_globs: [],
-      completion_commands: ['node --version']
+      command_ids: ['node_version']
     }));
     const t3 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-out-of-scope.json'), { actor: 'TEST' });
     assert.throws(
@@ -330,7 +262,7 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
       fixture_version: '0.1', title: 'forbidden target',
       files: [{ path: 'orchestrator/hack.js', content: 'x' }],
       allowed_write_globs: ['**'], forbidden_globs: [],
-      completion_commands: ['node --version']
+      command_ids: ['node_version']
     }));
     const t4 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-forbidden.json'), { actor: 'TEST' });
     assert.throws(
@@ -340,11 +272,11 @@ test('M1 task service: fixture task creation, ordering, and scope-checked apply'
   } finally { h.close(); }
 });
 
-test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; rollback restores state', () => {
+test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; rollback restores state', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
 
     h.app.tasks.nextRunnable(job.id);
@@ -353,13 +285,13 @@ test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; ro
     // diff なしで PASSED → commit は拒否される
     h.app.tasks.setStatus(job.id, t1.id, 'VERIFYING', { actor: 'TEST' });
     h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
-    assert.throws(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /no changes to commit/);
+    await assert.rejects(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /no changes to commit/);
 
     // フィクスチャ適用後は commit 成功
     h.app.tasks.applyFixture(job.id, t1.id, workspace_path, 'TEST');
-    const checkpoint = h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    const checkpoint = await h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
     assert.equal(checkpoint.checkpoint_id, 'CP-0002');
-    assert.equal(checkpoint.gate_status, 'TASK_GREEN');
+    assert.equal(checkpoint.type, 'TASK_GREEN');
     const committedTask = h.app.tasks.get(job.id, t1.id);
     assert.equal(committedTask.status, 'COMMITTED');
     assert.equal(committedTask.checkpoint_id, 'CP-0002');
@@ -368,8 +300,8 @@ test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; ro
     // rollback: 汚れたワークスペースが checkpoint へ戻り、証拠が保存される
     writeFileSync(join(workspace_path, 'src/greet.js'), 'broken content\n');
     writeFileSync(join(workspace_path, 'src/junk.js'), 'untracked junk\n');
-    const result = h.app.checkpoints.rollback(job.id, {
-      taskId: t1.id, checkpointId: 'CP-0002', reason: 'test rollback', attempt: 1, actor: 'TEST'
+    const result = await h.app.rollbacks.rollback({
+      jobId: job.id, checkpointId: 'CP-0002', taskId: t1.id, attempt: 1, actor: 'TEST', reason: 'test rollback'
     });
     assert.equal(h.app.git.statusPorcelain(workspace_path).length, 0);
     assert.equal(h.app.git.revParse(workspace_path), checkpoint.commit_sha);
@@ -385,11 +317,11 @@ test('M1-AT-002/003/007: task commit creates checkpoint; empty diff rejected; ro
   } finally { h.close(); }
 });
 
-test('M1-AT-004: out-of-scope changes are rejected at commit', () => {
+test('M1-AT-004: out-of-scope changes are rejected at commit', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     h.app.tasks.nextRunnable(job.id);
     h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
@@ -397,15 +329,15 @@ test('M1-AT-004: out-of-scope changes are rejected at commit', () => {
     h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
 
     writeFileSync(join(workspace_path, 'rogue.txt'), 'outside scope\n');
-    assert.throws(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /outside allowed write scope/);
+    await assert.rejects(() => h.app.checkpoints.commitTask(job.id, t1.id, 'TEST'), /outside allowed write scope/);
   } finally { h.close(); }
 });
 
-test('M1 checkpoint: staged rename commits both paths and leaves workspace clean', () => {
+test('M1 checkpoint: staged rename commits both paths and leaves workspace clean', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     h.app.tasks.nextRunnable(job.id);
     h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
@@ -414,7 +346,10 @@ test('M1 checkpoint: staged rename commits both paths and leaves workspace clean
 
     // テンプレート由来の追跡ファイルを rename して staged R 行を作る
     h.app.git.run(workspace_path, ['mv', 'src/index.js', 'src/renamed.js']);
-    const checkpoint = h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    // rename と整合させて import 先を追従させる(smoke: verify_tests が通るように)
+    const indexTestPath = join(workspace_path, 'tests/index.test.js');
+    writeFileSync(indexTestPath, readFileSync(indexTestPath, 'utf8').replace('../src/index.js', '../src/renamed.js'));
+    const checkpoint = await h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
     assert.equal(h.app.git.statusPorcelain(workspace_path).length, 0);
     assert.equal(h.app.git.revParse(workspace_path), checkpoint.commit_sha);
     assert.ok(!existsSync(join(workspace_path, 'src/index.js')));
@@ -422,17 +357,17 @@ test('M1 checkpoint: staged rename commits both paths and leaves workspace clean
   } finally { h.close(); }
 });
 
-test('M1-AT-008: runner completes multi-task job autonomously in dependency order', () => {
+test('M1-AT-008: runner completes multi-task job autonomously in dependency order', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    h.app.workspaces.create(job.id, 'TEST');
+    await prepareReadyWorkspace(h, job.id);
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-farewell.json'), {
       actor: 'TEST', dependencies: [t1.id]
     });
 
-    const result = h.app.runner.runJob(job.id, 'TEST');
+    const result = await h.app.runner.runJob(job.id, 'TEST');
     assert.deepEqual(result.completed, [t1.id, t2.id]);
     assert.equal(result.escalated, null);
     assert.equal(result.job.status, 'TASK_COMMITTED');
@@ -444,16 +379,16 @@ test('M1-AT-008: runner completes multi-task job autonomously in dependency orde
   } finally { h.close(); }
 });
 
-test('M1-AT-009: failing task rolls back, retries, then escalates to human intervention', () => {
+test('M1-AT-009: failing task rolls back, retries, then escalates to human intervention', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
       actor: 'TEST', maxAttempts: 2
     });
 
-    const result = h.app.runner.runJob(job.id, 'TEST');
+    const result = await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(result.escalated, t1.id);
     assert.equal(result.job.status, 'HUMAN_INTERVENTION_REQUIRED');
     const task = h.app.tasks.get(job.id, t1.id);
@@ -472,56 +407,64 @@ test('M1-AT-009: failing task rolls back, retries, then escalates to human inter
   } finally { h.close(); }
 });
 
-test('M1-AT-010: paused job does not execute tasks', () => {
+test('M1-AT-010: paused job does not execute tasks', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    h.app.workspaces.create(job.id, 'TEST');
+    await prepareReadyWorkspace(h, job.id);
     h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     h.app.jobs.pause(job.id, 'operator hold', 'TEST');
 
-    const result = h.app.runner.runJob(job.id, 'TEST');
+    const result = await h.app.runner.runJob(job.id, 'TEST');
     assert.deepEqual(result.completed, []);
     assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'PENDING');
   } finally { h.close(); }
 });
 
-test('M1-AT-011: resolutions RESUME and CANCEL after escalation', () => {
+test('M1-AT-011: resolutions RESUME and CANCEL after escalation', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    h.app.workspaces.create(job.id, 'TEST');
+    await prepareReadyWorkspace(h, job.id);
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
       actor: 'TEST', maxAttempts: 1
     });
-    h.app.runner.runJob(job.id, 'TEST');
+    await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
 
-    // RESUME: タスクは READY に戻り attempt リセット、Job は READY
-    let resolved = h.app.runner.resolve(job.id, { resolution: 'RESUME', note: 'try again', operator: 'TEST' });
+    // RESUME は REPEATED_FAILURE には拒否される(理由を付けても)
+    await assert.rejects(
+      () => h.app.runner.resolve(job.id, { resolution: 'RESUME', reason: 'PROCESS_RESTART', note: 'try again', operator: 'TEST' }),
+      /REPEATED_FAILURE/
+    );
+    // 復帰は ROLLBACK_AND_RESUME(reason + additionalAttempts)で行う
+    let resolved = await h.app.runner.resolve(job.id, {
+      resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', reason: 'retry with fresh budget', additionalAttempts: 1, operator: 'TEST'
+    });
     assert.equal(resolved.status, 'READY');
-    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'READY');
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'PENDING');
     assert.equal(h.app.tasks.get(job.id, t1.id).attempt_count, 0);
+    assert.equal(h.app.tasks.get(job.id, t1.id).max_attempts, 1);
     assert.equal(h.app.store.latestOpenIntervention(job.id), null);
 
     // 再実行 → 再びエスカレーション → CANCEL で Job 終了
-    h.app.runner.runJob(job.id, 'TEST');
+    await h.app.runner.runJob(job.id, 'TEST');
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
-    resolved = h.app.runner.resolve(job.id, { resolution: 'CANCEL', note: 'give up', operator: 'TEST' });
+    resolved = await h.app.runner.resolve(job.id, { resolution: 'CANCEL', note: 'give up', operator: 'TEST' });
     assert.equal(resolved.status, 'CANCELLED');
     assert.equal(h.app.store.listInterventions(job.id).length, 2);
     assert.ok(h.app.store.listInterventions(job.id).every((row) => row.resolution));
   } finally { h.close(); }
 });
 
-test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen', () => {
+test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen', async () => {
   const h = harness();
   const job = h.app.jobs.create(h.request());
-  h.app.workspaces.create(job.id, 'TEST');
+  await prepareReadyWorkspace(h, job.id);
   h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), {
     actor: 'TEST', maxAttempts: 1
   });
-  h.app.runner.runJob(job.id, 'TEST');
+  await h.app.runner.runJob(job.id, 'TEST');
   const root = h.root;
   h.app.close();
 
@@ -537,36 +480,36 @@ test('M1-AT-013: tasks, checkpoints, and interventions survive database reopen',
   }
 });
 
-test('M1 security: nested .env path is rejected by applyFixture even with permissive globs', () => {
+test('M1 security: nested .env path is rejected by applyFixture even with permissive globs', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     writeFileSync(join(h.root, 'examples/m1-fixtures/fixture-nested-env.json'), JSON.stringify({
       fixture_version: '0.1', title: 'nested env',
       files: [{ path: 'config/.env', content: 'SECRET=x' }],
       allowed_write_globs: ['**'], forbidden_globs: [],
-      completion_commands: ['node --version']
+      command_ids: ['node_version']
     }));
     const t = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-nested-env.json'), { actor: 'TEST' });
     assert.throws(() => h.app.tasks.applyFixture(job.id, t.id, workspace_path, 'TEST'), /outside allowed write scope/);
   } finally { h.close(); }
 });
 
-test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint', () => {
+test('M1 ROLLBACK_AND_RESUME reopens tasks committed after the target checkpoint', async () => {
   const h = harness();
   try {
     const job = h.app.jobs.create(h.request());
-    const { workspace_path } = h.app.workspaces.create(job.id, 'TEST');
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
     const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
     const t2 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-broken.json'), { actor: 'TEST', dependencies: [t1.id], maxAttempts: 1 });
-    h.app.runner.runJob(job.id, 'TEST');
+    await h.app.runner.runJob(job.id, 'TEST');
     // t1 committed at CP-0002, t2 escalated -> HIR
     assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');
     assert.ok(existsSync(join(workspace_path, 'src/greet.js')));
     // roll back to SEED (CP-0001), older than t1's CP-0002
-    h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'reset to seed', operator: 'TEST' });
+    await h.app.runner.resolve(job.id, { resolution: 'ROLLBACK_AND_RESUME', checkpointId: 'CP-0001', note: 'reset to seed', reason: 'reset to seed', additionalAttempts: 1, operator: 'TEST' });
     // t1 must be reopened (its code was reset away), t2 readied, job READY
     assert.equal(h.app.jobs.get(job.id).status, 'READY');
     assert.equal(h.app.tasks.get(job.id, t1.id).status, 'PENDING');
@@ -584,11 +527,19 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
   let server = null;
   try {
     const job = h.app.jobs.create(h.request());
-    server = await startServer(h.app, 0);
+    const started = await startServer(h.app, 0);
+    server = started.server;
+    const token = started.token;
     const port = server.address().port;
     const base = `http://127.0.0.1:${port}/internal/orchestrator`;
+    const jsonHeaders = { 'content-type': 'application/json', 'x-orch-token': token };
+    const getHeaders = { 'x-orch-token': token };
 
-    const listResponse = await fetch(`${base}/jobs`);
+    // GET も Token 必須: Token 無しは 401、Token 付きは 200
+    const noTokenList = await fetch(`${base}/jobs`);
+    assert.equal(noTokenList.status, 401);
+
+    const listResponse = await fetch(`${base}/jobs`, { headers: getHeaders });
     assert.equal(listResponse.status, 200);
     const jobsList = await listResponse.json();
     assert.equal(jobsList.length, 1);
@@ -596,35 +547,77 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
 
     const pauseResponse = await fetch(`${base}/jobs/${job.id}/pause`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: jsonHeaders,
       body: JSON.stringify({ reason: 'api pause' })
     });
     assert.equal(pauseResponse.status, 200);
     assert.equal((await pauseResponse.json()).status, 'PAUSED');
 
-    const resumeResponse = await fetch(`${base}/jobs/${job.id}/resume`, { method: 'POST', body: '{}' });
+    const resumeResponse = await fetch(`${base}/jobs/${job.id}/resume`, { method: 'POST', headers: jsonHeaders, body: '{}' });
     assert.equal((await resumeResponse.json()).status, 'JOB_CREATED');
 
-    const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`);
+    const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`, { headers: getHeaders });
     const events = await eventsResponse.json();
     assert.ok(events.some((event) => event.type === 'JOB_PAUSED'));
 
     // 不正な JSON body はクライアントエラー(4xx)として扱われ 5xx にならない
     const badBody = await fetch(`${base}/jobs/${job.id}/pause`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json'
+      method: 'POST', headers: jsonHeaders, body: '{not json'
     });
     assert.equal(badBody.status, 400);
     // 状態不整合(未介入 Job への resolutions)もクライアントエラー
     const badState = await fetch(`${base}/jobs/${job.id}/resolutions`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: jsonHeaders,
       body: JSON.stringify({ resolution: 'RESUME' })
     });
     assert.equal(badState.status, 400);
 
-    const missing = await fetch(`${base}/jobs/JOB-NOPE`);
+    const missing = await fetch(`${base}/jobs/JOB-NOPE`, { headers: getHeaders });
     assert.equal(missing.status, 404);
   } finally {
     if (server) server.close();
     h.close();
   }
+});
+
+test('M1.5 hardening: commitTask opens the CHECKPOINT_CREATE operation before the commit (no orphan-commit window)', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    h.app.tasks.nextRunnable(job.id);
+    h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'VERIFYING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
+    h.app.tasks.applyFixture(job.id, t1.id, workspace_path, 'TEST');
+
+    // git.commit を spy し、コミット実行の瞬間に開いている operation を記録する。
+    // 修正後は CHECKPOINT_CREATE operation が commit を覆うため、commit 時点で open になっている。
+    // これにより commit 後・checkpoint 確定前に crash しても孤児コミットが open operation として検出できる。
+    let openTypesAtCommit = [];
+    const originalCommit = h.app.git.commit.bind(h.app.git);
+    h.app.git.commit = (repoPath, message) => {
+      openTypesAtCommit = h.app.store.listOpenOperations()
+        .filter((op) => op.job_id === job.id)
+        .map((op) => op.type);
+      return originalCommit(repoPath, message);
+    };
+
+    let checkpoint;
+    try {
+      checkpoint = await h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    } finally {
+      h.app.git.commit = originalCommit;
+    }
+
+    assert.ok(
+      openTypesAtCommit.includes('CHECKPOINT_CREATE'),
+      'CHECKPOINT_CREATE operation must be open at the moment the commit is made'
+    );
+    // 正常完了後は open operation が残らず、タスクは COMMITTED になる
+    assert.equal(h.app.store.listOpenOperations().filter((op) => op.job_id === job.id).length, 0);
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');
+    assert.equal(h.app.tasks.get(job.id, t1.id).checkpoint_id, checkpoint.checkpoint_id);
+  } finally { h.close(); }
 });

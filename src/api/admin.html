@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="orch-token" content="__ORCH_TOKEN__">
 <title>Orchestrator Admin</title>
 <style>
   :root { color-scheme: light dark; font-family: -apple-system, "Hiragino Sans", sans-serif; }
@@ -44,15 +45,36 @@
 </div>
 <script>
 const BASE = '/internal/orchestrator';
+const TOKEN = document.querySelector('meta[name="orch-token"]').content;
 let selectedJobId = null;
 let latestCheckpoints = [];
 
 function el(id) { return document.getElementById(id); }
-function esc(value) {
-  return String(value ?? '').replace(/[&<>"'`]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+
+// --- DOM 構築ヘルパー(innerHTML への動的値挿入は一切しない) ---
+function cell(text, className) {
+  const td = document.createElement('td');
+  td.textContent = text ?? '';
+  if (className) td.className = className;
+  return td;
+}
+function button(label, action, jobId) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.dataset.action = action;
+  b.dataset.jobId = jobId;
+  return b;
+}
+
+function apiHeaders(json) {
+  const headers = { 'x-orch-token': TOKEN };
+  if (json) headers['content-type'] = 'application/json';
+  return headers;
 }
 async function api(path, options) {
-  const response = await fetch(BASE + path, options);
+  const opts = options || {};
+  // GET も含め全リクエストに Token を付与する(サーバは /internal/orchestrator/* を GET/POST とも Token 必須)。
+  const response = await fetch(BASE + path, { ...opts, headers: { ...apiHeaders(false), ...(opts.headers || {}) } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || response.statusText);
   return body;
@@ -62,7 +84,7 @@ async function post(path, payload) {
   try {
     await api(path, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: apiHeaders(true),
       body: JSON.stringify(payload || {})
     });
     await refresh();
@@ -70,33 +92,57 @@ async function post(path, payload) {
     el('message').textContent = error.message;
   }
 }
-function actionButtons(job) {
-  const actions = [];
-  const jobId = esc(job.id);
+
+function jobRow(job) {
+  const tr = document.createElement('tr');
+  tr.className = 'job-row'
+    + (job.status === 'HUMAN_INTERVENTION_REQUIRED' ? ' hir' : '')
+    + (job.id === selectedJobId ? ' selected' : '');
+  tr.dataset.jobId = job.id;
+  tr.append(
+    cell(job.id),
+    cell(job.project_name),
+    cell(job.status, 'status'),
+    cell(job.cost_mode),
+    cell((job.current_commit || '').slice(0, 8), 'status'),
+    cell(job.updated_at, 'muted')
+  );
+  return tr;
+}
+
+function renderActions(job) {
+  const container = el('actions');
+  container.replaceChildren();
   const terminal = ['INPUT_REJECTED', 'PLAN_REJECTED', 'COMPLETED', 'COST_LIMIT_REACHED', 'CANCELLED', 'FAILED_SAFE'];
   if (job.status === 'HUMAN_INTERVENTION_REQUIRED') {
-    actions.push(`<button data-action="res-resume" data-job-id="${jobId}">RESUME</button>`);
-    const options = latestCheckpoints.map((cp) => `<option value="${esc(cp.checkpoint_id)}">${esc(cp.checkpoint_id)} (${esc(cp.gate_status)})</option>`).join('');
-    actions.push(`<select id="cp-select">${options}</select>
-      <button data-action="res-rollback" data-job-id="${jobId}">ROLLBACK &amp; RESUME</button>`);
-    actions.push(`<button data-action="res-cancel" data-job-id="${jobId}">CANCEL TASK &amp; JOB</button>`);
+    container.append(button('RESUME', 'res-resume', job.id));
+    const select = document.createElement('select');
+    select.id = 'cp-select';
+    for (const cp of latestCheckpoints) {
+      const option = document.createElement('option');
+      option.value = cp.checkpoint_id;
+      option.textContent = `${cp.checkpoint_id} (${cp.gate_status})`;
+      select.append(option);
+    }
+    container.append(select, button('ROLLBACK & RESUME', 'res-rollback', job.id));
+    container.append(button('CANCEL TASK & JOB', 'res-cancel', job.id));
   } else if (job.status === 'PAUSED' || job.status === 'CLOCK_STOPPED') {
-    actions.push(`<button data-action="resume" data-job-id="${jobId}">RESUME</button>`);
+    container.append(button('RESUME', 'resume', job.id));
   } else if (!terminal.includes(job.status)) {
-    actions.push(`<button data-action="pause" data-job-id="${jobId}">PAUSE</button>`);
-    actions.push(`<button data-action="cancel" data-job-id="${jobId}">CANCEL</button>`);
+    container.append(button('PAUSE', 'pause', job.id));
+    container.append(button('CANCEL', 'cancel', job.id));
   }
-  return actions.join(' ');
 }
+
 function handleActionClick(event) {
-  const button = event.target.closest('button[data-action]');
-  if (!button) return;
-  const jobId = button.dataset.jobId;
-  const action = button.dataset.action;
+  const btn = event.target.closest('button[data-action]');
+  if (!btn) return;
+  const jobId = btn.dataset.jobId;
+  const action = btn.dataset.action;
   if (action === 'res-resume') {
-    post(`/jobs/${jobId}/resolutions`, { resolution: 'RESUME', note: 'admin resume' });
+    post(`/jobs/${jobId}/resolutions`, { resolution: 'RESUME', reason: 'OPERATOR_FIXED_EXTERNAL' });
   } else if (action === 'res-rollback') {
-    post(`/jobs/${jobId}/resolutions`, { resolution: 'ROLLBACK_AND_RESUME', checkpoint_id: el('cp-select').value, note: 'admin rollback' });
+    post(`/jobs/${jobId}/resolutions`, { resolution: 'ROLLBACK_AND_RESUME', checkpoint_id: el('cp-select').value, reason: 'OPERATOR_FIXED_EXTERNAL', additional_attempts: 1 });
   } else if (action === 'res-cancel') {
     post(`/jobs/${jobId}/resolutions`, { resolution: 'CANCEL', note: 'admin cancel' });
   } else if (action === 'resume') {
@@ -107,6 +153,7 @@ function handleActionClick(event) {
     post(`/jobs/${jobId}/cancel`, { reason: 'admin cancel' });
   }
 }
+
 async function refresh() {
   try {
     const jobs = await api('/jobs');
@@ -115,23 +162,63 @@ async function refresh() {
       const bHir = b.status === 'HUMAN_INTERVENTION_REQUIRED' ? 0 : 1;
       return aHir - bHir || (a.created_at < b.created_at ? 1 : -1);
     });
-    el('jobs').innerHTML = jobs.map((job) => `
-      <tr class="job-row ${job.status === 'HUMAN_INTERVENTION_REQUIRED' ? 'hir' : ''} ${job.id === selectedJobId ? 'selected' : ''}"
-          data-job-id="${esc(job.id)}">
-        <td>${esc(job.id)}</td><td>${esc(job.project_name)}</td>
-        <td class="status">${esc(job.status)}</td><td>${esc(job.cost_mode)}</td>
-        <td class="status">${esc((job.current_commit || '').slice(0, 8))}</td>
-        <td class="muted">${esc(job.updated_at)}</td>
-      </tr>`).join('');
+    el('jobs').replaceChildren(...jobs.map(jobRow));
     if (selectedJobId) await refreshDetail();
   } catch (error) {
     el('message').textContent = error.message;
   }
 }
+
 async function selectJob(jobId) {
   selectedJobId = jobId;
   await refresh();
 }
+
+function taskRow(task) {
+  const tr = document.createElement('tr');
+  tr.append(
+    cell(task.id),
+    cell(task.title),
+    cell(task.status, 'status'),
+    cell(`${task.attempt_count}/${task.max_attempts}`),
+    cell(task.checkpoint_id ?? '')
+  );
+  return tr;
+}
+function checkpointRow(cp) {
+  const tr = document.createElement('tr');
+  tr.append(
+    cell(cp.checkpoint_id),
+    cell(cp.task_id ?? ''),
+    cell(cp.gate_status),
+    cell(cp.commit_sha.slice(0, 8), 'status'),
+    cell(cp.created_at, 'muted')
+  );
+  return tr;
+}
+function interventionRow(row) {
+  const tr = document.createElement('tr');
+  tr.append(
+    cell(row.reason),
+    cell(row.task_id ?? ''),
+    cell(row.note ?? ''),
+    cell(row.resolution ?? '(未解決)'),
+    cell(row.resolved_at ?? '', 'muted')
+  );
+  return tr;
+}
+function eventRow(event) {
+  const tr = document.createElement('tr');
+  tr.append(
+    cell(event.timestamp, 'muted'),
+    cell(event.type),
+    cell(event.task_id ?? ''),
+    cell(event.actor),
+    cell(JSON.stringify(event.metadata), 'muted')
+  );
+  return tr;
+}
+
 async function refreshDetail() {
   const [job, tasks, checkpoints, interventions, events] = await Promise.all([
     api(`/jobs/${selectedJobId}`),
@@ -143,21 +230,13 @@ async function refreshDetail() {
   latestCheckpoints = checkpoints;
   el('detail').hidden = false;
   el('detail-title').textContent = `${job.id} — ${job.status}(実費 ¥${job.actual_cost} / 上限 ¥${job.hard_limit})`;
-  el('actions').innerHTML = actionButtons(job);
-  el('tasks').innerHTML = tasks.map((task) => `
-    <tr><td>${esc(task.id)}</td><td>${esc(task.title)}</td><td class="status">${esc(task.status)}</td>
-    <td>${task.attempt_count}/${task.max_attempts}</td><td>${esc(task.checkpoint_id ?? '')}</td></tr>`).join('');
-  el('checkpoints').innerHTML = checkpoints.map((cp) => `
-    <tr><td>${esc(cp.checkpoint_id)}</td><td>${esc(cp.task_id ?? '')}</td><td>${esc(cp.gate_status)}</td>
-    <td class="status">${esc(cp.commit_sha.slice(0, 8))}</td><td class="muted">${esc(cp.created_at)}</td></tr>`).join('');
-  el('interventions').innerHTML = interventions.map((row) => `
-    <tr><td>${esc(row.reason)}</td><td>${esc(row.task_id ?? '')}</td><td>${esc(row.note ?? '')}</td>
-    <td>${esc(row.resolution ?? '(未解決)')}</td><td class="muted">${esc(row.resolved_at ?? '')}</td></tr>`).join('');
-  el('events').innerHTML = events.slice(-30).reverse().map((event) => `
-    <tr><td class="muted">${esc(event.timestamp)}</td><td>${esc(event.type)}</td>
-    <td>${esc(event.task_id ?? '')}</td><td>${esc(event.actor)}</td>
-    <td class="muted">${esc(JSON.stringify(event.metadata))}</td></tr>`).join('');
+  renderActions(job);
+  el('tasks').replaceChildren(...tasks.map(taskRow));
+  el('checkpoints').replaceChildren(...checkpoints.map(checkpointRow));
+  el('interventions').replaceChildren(...interventions.map(interventionRow));
+  el('events').replaceChildren(...events.slice(-30).reverse().map(eventRow));
 }
+
 el('jobs').addEventListener('click', (event) => {
   const row = event.target.closest('tr[data-job-id]');
   if (!row) return;

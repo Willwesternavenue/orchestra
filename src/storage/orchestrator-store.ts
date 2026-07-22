@@ -62,6 +62,7 @@ function mapTask(row: any): any {
     allowed_write_globs: parseJson(row.allowed_write_globs_json),
     forbidden_globs: parseJson(row.forbidden_globs_json),
     completion_commands: parseJson(row.completion_commands_json),
+    command_ids: parseJson(row.command_ids_json ?? '[]'),
     fixture_path: row.fixture_path,
     max_attempts: row.max_attempts,
     attempt_count: row.attempt_count,
@@ -81,6 +82,13 @@ function mapCheckpoint(row: any): any {
     task_id: row.task_id,
     commit_sha: row.commit_sha,
     gate_status: row.gate_status,
+    workspace_id: row.workspace_id,
+    branch_name: row.branch_name,
+    git_tree_sha: row.git_tree_sha,
+    type: row.type,
+    status: row.status,
+    database_schema_version: row.database_schema_version,
+    smoke_command_ids: parseJson(row.smoke_command_ids_json ?? '[]'),
     created_at: row.created_at
   };
 }
@@ -99,6 +107,66 @@ function mapIntervention(row: any): any {
     operator: row.operator,
     created_at: row.created_at,
     resolved_at: row.resolved_at
+  };
+}
+
+function mapWorkspace(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, status: row.status,
+    workspace_root: row.workspace_root, repository_path: row.repository_path,
+    template_id: row.template_id, template_version: row.template_version,
+    template_sha256: row.template_sha256, branch_name: row.branch_name,
+    baseline_commit_sha: row.baseline_commit_sha, current_commit_sha: row.current_commit_sha,
+    created_at: row.created_at, updated_at: row.updated_at
+  };
+}
+
+function mapLock(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, workspace_id: row.workspace_id,
+    owner_process_id: row.owner_process_id, owner_instance_id: row.owner_instance_id,
+    operation: row.operation, acquired_at: row.acquired_at,
+    heartbeat_at: row.heartbeat_at, expires_at: row.expires_at
+  };
+}
+
+function mapCommandRun(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, workspace_id: row.workspace_id,
+    command_id: row.command_id, executable_path: row.executable_path,
+    args: parseJson(row.args_json), cwd: row.cwd, pid: row.pid, status: row.status,
+    exit_code: row.exit_code, signal: row.signal,
+    timed_out: !!row.timed_out, cancelled: !!row.cancelled,
+    stdout_path: row.stdout_path, stderr_path: row.stderr_path,
+    stdout_bytes: row.stdout_bytes, stderr_bytes: row.stderr_bytes,
+    started_at: row.started_at, ended_at: row.ended_at,
+    duration_ms: row.duration_ms, error_code: row.error_code
+  };
+}
+
+function mapOperation(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, workspace_id: row.workspace_id,
+    type: row.type, status: row.status, current_step: row.current_step,
+    request: parseJson(row.request_json), result: parseJson(row.result_json),
+    started_at: row.started_at, updated_at: row.updated_at,
+    completed_at: row.completed_at, error_code: row.error_code
+  };
+}
+
+function mapRollbackRun(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, workspace_id: row.workspace_id,
+    checkpoint_id: row.checkpoint_id, source_commit_sha: row.source_commit_sha,
+    target_commit_sha: row.target_commit_sha, status: row.status,
+    removed_untracked: parseJson(row.removed_untracked_json),
+    evidence_path: row.evidence_path, started_at: row.started_at,
+    completed_at: row.completed_at, error_code: row.error_code
   };
 }
 
@@ -184,13 +252,14 @@ export class OrchestratorStore {
         INSERT INTO tasks(
           job_id, id, type, title, status, dependencies_json,
           allowed_write_globs_json, forbidden_globs_json, completion_commands_json,
-          fixture_path, max_attempts, attempt_count, cost_budget, actual_cost,
+          command_ids_json, fixture_path, max_attempts, attempt_count, cost_budget, actual_cost,
           checkpoint_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         task.job_id, task.id, task.type, task.title, task.status,
         JSON.stringify(task.dependencies), JSON.stringify(task.allowed_write_globs),
         JSON.stringify(task.forbidden_globs), JSON.stringify(task.completion_commands),
+        JSON.stringify(task.command_ids ?? []),
         task.fixture_path, task.max_attempts, task.attempt_count,
         task.cost_budget, task.actual_cost, task.checkpoint_id,
         task.created_at, task.updated_at
@@ -227,9 +296,17 @@ export class OrchestratorStore {
   insertCheckpoint(cp: any, event: any): any {
     return this.database.transaction(() => {
       this.db.prepare(`
-        INSERT INTO checkpoints(job_id, checkpoint_id, task_id, commit_sha, gate_status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(cp.job_id, cp.checkpoint_id, cp.task_id, cp.commit_sha, cp.gate_status, cp.created_at);
+        INSERT INTO checkpoints(job_id, checkpoint_id, task_id, commit_sha, gate_status,
+          workspace_id, branch_name, git_tree_sha, type, status, database_schema_version,
+          smoke_command_ids_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        cp.job_id, cp.checkpoint_id, cp.task_id, cp.commit_sha, cp.gate_status,
+        cp.workspace_id ?? null, cp.branch_name ?? null, cp.git_tree_sha ?? null,
+        cp.type ?? (cp.gate_status === 'SEED' ? 'TEMPLATE_BASELINE' : 'TASK_GREEN'),
+        cp.status ?? 'VALID', cp.database_schema_version ?? null,
+        JSON.stringify(cp.smoke_command_ids ?? []), cp.created_at
+      );
       this.insertEvent(event);
       return this.getCheckpoint(cp.job_id, cp.checkpoint_id);
     });
@@ -249,6 +326,12 @@ export class OrchestratorStore {
 
   nextCheckpointSeq(jobId: string): number {
     return Number(this.db.prepare('SELECT COUNT(*) AS count FROM checkpoints WHERE job_id = ?').get(jobId).count) + 1;
+  }
+
+  findValidCheckpointByCommit(jobId: string, commitSha: string): any {
+    return mapCheckpoint(this.db.prepare(
+      "SELECT * FROM checkpoints WHERE job_id = ? AND commit_sha = ? AND status = 'VALID'"
+    ).get(jobId, commitSha));
   }
 
   updateJobGitInfo(update: any, event?: any): any {
@@ -309,6 +392,190 @@ export class OrchestratorStore {
 
   countJobs(): number {
     return Number(this.db.prepare('SELECT COUNT(*) AS count FROM jobs').get().count);
+  }
+
+  insertWorkspace(ws: any, event: any): any {
+    return this.database.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO workspaces(id, job_id, status, workspace_root, repository_path,
+          template_id, template_version, template_sha256, branch_name,
+          baseline_commit_sha, current_commit_sha, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(ws.id, ws.job_id, ws.status, ws.workspace_root, ws.repository_path,
+        ws.template_id, ws.template_version, ws.template_sha256, ws.branch_name,
+        ws.baseline_commit_sha, ws.current_commit_sha, ws.created_at, ws.updated_at);
+      if (event) this.insertEvent(event);
+      return this.getWorkspaceByJob(ws.job_id);
+    });
+  }
+
+  getWorkspaceByJob(jobId: string): any {
+    return mapWorkspace(this.db.prepare('SELECT * FROM workspaces WHERE job_id = ?').get(jobId));
+  }
+
+  deleteWorkspace(id: string): void {
+    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+  }
+
+  deleteJobCheckpoints(jobId: string): void {
+    this.db.prepare('DELETE FROM checkpoints WHERE job_id = ?').run(jobId);
+  }
+
+  updateWorkspace(update: any, event?: any): any {
+    return this.database.transaction(() => {
+      const result = this.db.prepare(`
+        UPDATE workspaces SET status = ?, current_commit_sha = ?, updated_at = ? WHERE id = ?
+      `).run(update.status, update.current_commit_sha, update.updated_at, update.id);
+      if (Number(result.changes) !== 1) throw new Error(`Workspace not found: ${update.id}`);
+      if (event) this.insertEvent(event);
+      return mapWorkspace(this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(update.id));
+    });
+  }
+
+  insertLockRow(row: any): any {
+    this.db.prepare(`
+      INSERT INTO workspace_locks(id, job_id, workspace_id, owner_process_id,
+        owner_instance_id, operation, acquired_at, heartbeat_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(row.id, row.job_id, row.workspace_id, row.owner_process_id,
+      row.owner_instance_id, row.operation, row.acquired_at, row.heartbeat_at, row.expires_at);
+    return this.getLockByJob(row.job_id);
+  }
+
+  getLockByJob(jobId: string): any {
+    return mapLock(this.db.prepare('SELECT * FROM workspace_locks WHERE job_id = ?').get(jobId));
+  }
+
+  updateLockHeartbeat(id: string, heartbeatAt: string, expiresAt: string): void {
+    const result = this.db.prepare('UPDATE workspace_locks SET heartbeat_at = ?, expires_at = ? WHERE id = ?')
+      .run(heartbeatAt, expiresAt, id);
+    if (Number(result.changes) !== 1) throw new Error(`Lock not found: ${id}`);
+  }
+
+  deleteLock(id: string): void {
+    this.db.prepare('DELETE FROM workspace_locks WHERE id = ?').run(id);
+  }
+
+  insertCommandRun(row: any, event?: any): any {
+    return this.database.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO command_runs(id, job_id, workspace_id, command_id, executable_path,
+          args_json, cwd, pid, status, exit_code, signal, timed_out, cancelled,
+          stdout_path, stderr_path, stdout_bytes, stderr_bytes,
+          started_at, ended_at, duration_ms, error_code)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(row.id, row.job_id, row.workspace_id, row.command_id, row.executable_path,
+        row.args_json, row.cwd, row.pid ?? null, row.status, row.exit_code, row.signal,
+        row.timed_out, row.cancelled, row.stdout_path, row.stderr_path,
+        row.stdout_bytes, row.stderr_bytes, row.started_at, row.ended_at,
+        row.duration_ms, row.error_code);
+      if (event) this.insertEvent(event);
+      return this.getCommandRun(row.id);
+    });
+  }
+
+  updateCommandRun(update: any, event?: any): any {
+    return this.database.transaction(() => {
+      const result = this.db.prepare(`
+        UPDATE command_runs SET status = ?, exit_code = ?, signal = ?, timed_out = ?,
+          cancelled = ?, stdout_bytes = ?, stderr_bytes = ?, ended_at = ?,
+          duration_ms = ?, error_code = ?
+        WHERE id = ?
+      `).run(update.status, update.exit_code, update.signal, update.timed_out,
+        update.cancelled, update.stdout_bytes, update.stderr_bytes, update.ended_at,
+        update.duration_ms, update.error_code, update.id);
+      if (Number(result.changes) !== 1) throw new Error(`Command run not found: ${update.id}`);
+      if (event) this.insertEvent(event);
+      return this.getCommandRun(update.id);
+    });
+  }
+
+  getCommandRun(id: string): any {
+    return mapCommandRun(this.db.prepare('SELECT * FROM command_runs WHERE id = ?').get(id));
+  }
+
+  listCommandRuns(jobId: string): any[] {
+    return this.db.prepare('SELECT * FROM command_runs WHERE job_id = ? ORDER BY started_at ASC').all(jobId).map(mapCommandRun);
+  }
+
+  countRunningCommands(jobId: string): number {
+    return Number(this.db.prepare(
+      "SELECT COUNT(*) AS count FROM command_runs WHERE job_id = ? AND status IN ('QUEUED','RUNNING')"
+    ).get(jobId).count);
+  }
+
+  insertOperation(row: any): any {
+    this.db.prepare(`
+      INSERT INTO operations(id, job_id, workspace_id, type, status, current_step,
+        request_json, result_json, started_at, updated_at, completed_at, error_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(row.id, row.job_id, row.workspace_id, row.type, row.status, row.current_step,
+      row.request_json, row.result_json, row.started_at, row.updated_at,
+      row.completed_at, row.error_code);
+    return this.getOperation(row.id);
+  }
+
+  updateOperation(update: any): any {
+    const result = this.db.prepare(`
+      UPDATE operations SET status = ?, current_step = ?, result_json = ?,
+        updated_at = ?, completed_at = ?, error_code = ?
+      WHERE id = ?
+    `).run(update.status, update.current_step, update.result_json,
+      update.updated_at, update.completed_at, update.error_code, update.id);
+    if (Number(result.changes) !== 1) throw new Error(`Operation not found: ${update.id}`);
+    return this.getOperation(update.id);
+  }
+
+  getOperation(id: string): any {
+    return mapOperation(this.db.prepare('SELECT * FROM operations WHERE id = ?').get(id));
+  }
+
+  listOpenOperations(): any[] {
+    return this.db.prepare(
+      "SELECT * FROM operations WHERE status IN ('STARTED','APPLYING','VERIFYING') ORDER BY started_at ASC"
+    ).all().map(mapOperation);
+  }
+
+  insertRollbackRun(row: any, event?: any): any {
+    return this.database.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO rollback_runs(id, job_id, workspace_id, checkpoint_id,
+          source_commit_sha, target_commit_sha, status, removed_untracked_json,
+          evidence_path, started_at, completed_at, error_code)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(row.id, row.job_id, row.workspace_id, row.checkpoint_id,
+        row.source_commit_sha, row.target_commit_sha, row.status,
+        row.removed_untracked_json, row.evidence_path, row.started_at,
+        row.completed_at, row.error_code);
+      if (event) this.insertEvent(event);
+      return mapRollbackRun(this.db.prepare('SELECT * FROM rollback_runs WHERE id = ?').get(row.id));
+    });
+  }
+
+  updateRollbackRun(update: any, event?: any): any {
+    return this.database.transaction(() => {
+      const result = this.db.prepare(`
+        UPDATE rollback_runs SET status = ?, removed_untracked_json = ?, completed_at = ?, error_code = ?
+        WHERE id = ?
+      `).run(update.status, update.removed_untracked_json, update.completed_at, update.error_code, update.id);
+      if (Number(result.changes) !== 1) throw new Error(`Rollback run not found: ${update.id}`);
+      if (event) this.insertEvent(event);
+      return mapRollbackRun(this.db.prepare('SELECT * FROM rollback_runs WHERE id = ?').get(update.id));
+    });
+  }
+
+  listRollbackRuns(jobId: string): any[] {
+    return this.db.prepare('SELECT * FROM rollback_runs WHERE job_id = ? ORDER BY started_at ASC').all(jobId).map(mapRollbackRun);
+  }
+
+  updateTaskAttemptBudget(jobId: string, taskId: string, maxAttempts: number, event?: any): any {
+    return this.database.transaction(() => {
+      const result = this.db.prepare('UPDATE tasks SET max_attempts = ?, updated_at = ? WHERE job_id = ? AND id = ?')
+        .run(maxAttempts, new Date().toISOString(), jobId, taskId);
+      if (Number(result.changes) !== 1) throw new Error(`Task not found: ${jobId}/${taskId}`);
+      if (event) this.insertEvent(event);
+      return this.getTask(jobId, taskId);
+    });
   }
 
   close(): void {

@@ -16,7 +16,7 @@
     "tests/**"
   ],
   "forbidden_globs": [],
-  "completion_commands": [
-    "node --test tests/*.test.js"
+  "command_ids": [
+    "verify_tests"
   ]
 }
