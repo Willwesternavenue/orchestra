@@ -55,18 +55,22 @@ export function createOrchestratorServer(app: any, token: string): any {
         const originOk = new RegExp(`^http://(127\\.0\\.0\\.1|localhost):${port}$`).test(String(origin));
         if (!originOk) return sendJson(res, 403, { error: 'Forbidden origin', code: 'FORBIDDEN' });
       }
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const path = url.pathname;
+
       if (req.method === 'POST') {
         const contentType = String(req.headers['content-type'] ?? '');
         if (!contentType.startsWith('application/json')) {
           return sendJson(res, 415, { error: 'Content-Type must be application/json', code: 'UNSUPPORTED_MEDIA_TYPE' });
         }
+      }
+
+      // Token 境界: /internal/orchestrator/* は GET/POST とも Token 必須(/admin の HTML 配信のみ除外)。
+      if (path.startsWith('/internal/orchestrator')) {
         if (req.headers['x-orch-token'] !== token) {
           return sendJson(res, 401, { error: 'Missing or invalid admin token', code: 'UNAUTHORIZED' });
         }
       }
-
-      const url = new URL(req.url, 'http://127.0.0.1');
-      const path = url.pathname;
 
       if (req.method === 'GET' && path === '/admin') {
         const adminPath = resolveAdminPath(app.config.project_root);

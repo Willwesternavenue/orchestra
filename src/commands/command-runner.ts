@@ -145,20 +145,23 @@ export class CommandRunner {
       });
       this.event(jobId, 'COMMAND_STARTED', actor, { command_run_id: id, command_id: commandId });
 
-      const proc = runProcess({
-        executablePath: executable.path,
-        args: definition.fixed_args,
-        cwd: workspace.repository_path,
-        env: this.buildEnv(),
-        timeoutMs: definition.timeout_seconds * 1000,
-        graceMs: (this.config.commands?.termination_grace_seconds ?? 5) * 1000,
-        onStdout: (chunk) => writer.writeStdout(chunk),
-        onStderr: (chunk) => writer.writeStderr(chunk)
-      });
-      this.running.set(id, proc);
-      this.store.db.prepare('UPDATE command_runs SET pid = ? WHERE id = ?').run(proc.pid ?? null, id);
-
       try {
+        // runProcess は同期的に throw しうる(spawn 失敗など)。RUNNING 行を insert 済みなので、
+        // ここで throw させると command_runs が RUNNING のまま残り、countRunningCommands が永久化して
+        // lock 回収 / rollback を恒久ブロックする。try 内に置き、下の catch で FAILED に settle する。
+        const proc = runProcess({
+          executablePath: executable.path,
+          args: definition.fixed_args,
+          cwd: workspace.repository_path,
+          env: this.buildEnv(),
+          timeoutMs: definition.timeout_seconds * 1000,
+          graceMs: (this.config.commands?.termination_grace_seconds ?? 5) * 1000,
+          onStdout: (chunk) => writer.writeStdout(chunk),
+          onStderr: (chunk) => writer.writeStderr(chunk)
+        });
+        this.running.set(id, proc);
+        this.store.db.prepare('UPDATE command_runs SET pid = ? WHERE id = ?').run(proc.pid ?? null, id);
+
         const outcome = await proc.done;
         const logs = await writer.close();
         let status: CommandRunRecord['status'];

@@ -787,7 +787,7 @@ test('M1.5 operations: successful flows leave no open operations', async () => {
   } finally { h.close(); }
 });
 
-test('H4: API requires token for mutations and validates Host/Origin/Content-Type', async () => {
+test('H4: API requires token for reads and mutations and validates Host/Origin/Content-Type', async () => {
   const h = harness();
   let server = null;
   try {
@@ -798,8 +798,9 @@ test('H4: API requires token for mutations and validates Host/Origin/Content-Typ
     const port = server.address().port;
     const base = `http://127.0.0.1:${port}/internal/orchestrator`;
 
-    // GET は Host 検証のみ(token 不要)
-    assert.equal((await fetch(`${base}/jobs`)).status, 200);
+    // GET も token 必須: token なし → 401 / token あり → 200(Host 検証は token 検査より前段)
+    assert.equal((await fetch(`${base}/jobs`)).status, 401);
+    assert.equal((await fetch(`${base}/jobs`, { headers: { 'x-orch-token': token } })).status, 200);
     // 注: undici の fetch は Host ヘッダ上書きを無視するため node:http.request で偽装 Host を送る
     const spoofedHost = await new Promise((resolvePromise, rejectPromise) => {
       const request = httpRequest(
@@ -829,7 +830,7 @@ test('H4: API requires token for mutations and validates Host/Origin/Content-Typ
     assert.ok(!admin.includes('__ORCH_TOKEN__'));
 
     // 絶対パス秘匿
-    const events = await (await fetch(`${base}/jobs/${job.id}/events`)).json();
+    const events = await (await fetch(`${base}/jobs/${job.id}/events`, { headers: { 'x-orch-token': token } })).json();
     assert.ok(!JSON.stringify(events).includes(h.app.config.storage.home_path));
   } finally {
     if (server) server.close();

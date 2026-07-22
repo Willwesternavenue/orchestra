@@ -533,8 +533,13 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
     const port = server.address().port;
     const base = `http://127.0.0.1:${port}/internal/orchestrator`;
     const jsonHeaders = { 'content-type': 'application/json', 'x-orch-token': token };
+    const getHeaders = { 'x-orch-token': token };
 
-    const listResponse = await fetch(`${base}/jobs`);
+    // GET も Token 必須: Token 無しは 401、Token 付きは 200
+    const noTokenList = await fetch(`${base}/jobs`);
+    assert.equal(noTokenList.status, 401);
+
+    const listResponse = await fetch(`${base}/jobs`, { headers: getHeaders });
     assert.equal(listResponse.status, 200);
     const jobsList = await listResponse.json();
     assert.equal(jobsList.length, 1);
@@ -551,7 +556,7 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
     const resumeResponse = await fetch(`${base}/jobs/${job.id}/resume`, { method: 'POST', headers: jsonHeaders, body: '{}' });
     assert.equal((await resumeResponse.json()).status, 'JOB_CREATED');
 
-    const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`);
+    const eventsResponse = await fetch(`${base}/jobs/${job.id}/events`, { headers: getHeaders });
     const events = await eventsResponse.json();
     assert.ok(events.some((event) => event.type === 'JOB_PAUSED'));
 
@@ -567,10 +572,52 @@ test('M1-AT-012: HTTP API exposes jobs and accepts control actions', async () =>
     });
     assert.equal(badState.status, 400);
 
-    const missing = await fetch(`${base}/jobs/JOB-NOPE`);
+    const missing = await fetch(`${base}/jobs/JOB-NOPE`, { headers: getHeaders });
     assert.equal(missing.status, 404);
   } finally {
     if (server) server.close();
     h.close();
   }
+});
+
+test('M1.5 hardening: commitTask opens the CHECKPOINT_CREATE operation before the commit (no orphan-commit window)', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id); const workspace_path = ws.repository_path;
+    const t1 = h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    h.app.tasks.nextRunnable(job.id);
+    h.app.tasks.setStatus(job.id, t1.id, 'RUNNING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'VERIFYING', { actor: 'TEST' });
+    h.app.tasks.setStatus(job.id, t1.id, 'PASSED', { actor: 'TEST' });
+    h.app.tasks.applyFixture(job.id, t1.id, workspace_path, 'TEST');
+
+    // git.commit を spy し、コミット実行の瞬間に開いている operation を記録する。
+    // 修正後は CHECKPOINT_CREATE operation が commit を覆うため、commit 時点で open になっている。
+    // これにより commit 後・checkpoint 確定前に crash しても孤児コミットが open operation として検出できる。
+    let openTypesAtCommit = [];
+    const originalCommit = h.app.git.commit.bind(h.app.git);
+    h.app.git.commit = (repoPath, message) => {
+      openTypesAtCommit = h.app.store.listOpenOperations()
+        .filter((op) => op.job_id === job.id)
+        .map((op) => op.type);
+      return originalCommit(repoPath, message);
+    };
+
+    let checkpoint;
+    try {
+      checkpoint = await h.app.checkpoints.commitTask(job.id, t1.id, 'TEST');
+    } finally {
+      h.app.git.commit = originalCommit;
+    }
+
+    assert.ok(
+      openTypesAtCommit.includes('CHECKPOINT_CREATE'),
+      'CHECKPOINT_CREATE operation must be open at the moment the commit is made'
+    );
+    // 正常完了後は open operation が残らず、タスクは COMMITTED になる
+    assert.equal(h.app.store.listOpenOperations().filter((op) => op.job_id === job.id).length, 0);
+    assert.equal(h.app.tasks.get(job.id, t1.id).status, 'COMMITTED');
+    assert.equal(h.app.tasks.get(job.id, t1.id).checkpoint_id, checkpoint.checkpoint_id);
+  } finally { h.close(); }
 });

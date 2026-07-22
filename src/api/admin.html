@@ -72,7 +72,9 @@ function apiHeaders(json) {
   return headers;
 }
 async function api(path, options) {
-  const response = await fetch(BASE + path, options);
+  const opts = options || {};
+  // GET も含め全リクエストに Token を付与する(サーバは /internal/orchestrator/* を GET/POST とも Token 必須)。
+  const response = await fetch(BASE + path, { ...opts, headers: { ...apiHeaders(false), ...(opts.headers || {}) } });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || response.statusText);
   return body;

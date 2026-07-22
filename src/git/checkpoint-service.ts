@@ -30,10 +30,21 @@ export class CheckpointService {
   }
 
   async create(input: { jobId: string; taskId: string | null; type: CheckpointType; actor: string }): Promise<any> {
+    const workspace = this.workspaces.get(input.jobId);
+    return this.locks.withLock(input.jobId, 'CHECKPOINT_CREATE', workspace.id, async () =>
+      this.operations.wrap('CHECKPOINT_CREATE', { jobId: input.jobId, workspaceId: workspace.id }, async () =>
+        this.createCheckpointRecord(input)
+      )
+    );
+  }
+
+  // lock / operation の外で checkpoint を検証・生成する内部本体。
+  // 単体生成は create()(lock+operation を自前で張る)経由、commitTask は commit を含む
+  // 自前の operation の中からこれを直接呼び、operation が commit を覆うようにする(孤児コミット防止)。
+  private async createCheckpointRecord(input: { jobId: string; taskId: string | null; type: CheckpointType; actor: string }): Promise<any> {
     const { jobId, taskId, type, actor } = input;
     const workspace = this.workspaces.get(jobId);
-    return this.locks.withLock(jobId, 'CHECKPOINT_CREATE', workspace.id, async () =>
-      this.operations.wrap('CHECKPOINT_CREATE', { jobId, workspaceId: workspace.id }, async () => {
+    {
       const reject = (code: string, message: string): never => {
         this.store.insertEvent({
           id: `EVT-${randomUUID()}`, job_id: jobId, task_id: taskId, type: 'CHECKPOINT_REJECTED',
@@ -83,8 +94,7 @@ export class CheckpointService {
         id: `EVT-${randomUUID()}`, job_id: jobId, task_id: taskId, type: 'CHECKPOINT_CREATED',
         actor, timestamp: now, metadata: { checkpoint_id: checkpointId, commit_sha: sha, type }
       });
-      })
-    );
+    }
   }
 
   async commitTask(jobId: string, taskId: string, actor = 'RUNNER'): Promise<any> {
@@ -102,23 +112,30 @@ export class CheckpointService {
       }
     }
 
-    this.git.add(workspacePath, changes);
-    this.git.commit(workspacePath, `feat(${taskId}): ${task.title}\n\nJob: ${jobId}\nTask: ${taskId}`);
-    const sha = this.git.revParse(workspacePath);
-    const now = new Date().toISOString();
+    const workspace = this.workspaces.get(jobId);
+    // commit と checkpoint 生成を1つの CHECKPOINT_CREATE operation で囲む。operation insert が
+    // commit より先に走るため、commit 後・checkpoint 確定前に crash しても open operation が残り、
+    // crash-recovery が孤児コミットを検出できる(commit と operation insert の間の窓を無くす)。
+    return this.locks.withLock(jobId, 'CHECKPOINT_CREATE', workspace.id, async () => {
+      const checkpoint = await this.operations.wrap('CHECKPOINT_CREATE', { jobId, workspaceId: workspace.id }, async () => {
+        this.git.add(workspacePath, changes);
+        this.git.commit(workspacePath, `feat(${taskId}): ${task.title}\n\nJob: ${jobId}\nTask: ${taskId}`);
+        return this.createCheckpointRecord({ jobId, taskId, type: 'TASK_GREEN', actor });
+      });
 
-    const checkpoint = await this.create({ jobId, taskId, type: 'TASK_GREEN', actor });
-
-    this.store.updateJobGitInfo({
-      id: jobId,
-      branch_name: this.jobs.get(jobId).branch_name,
-      current_commit: sha,
-      updated_at: now
+      const sha = this.git.revParse(workspacePath);
+      const now = new Date().toISOString();
+      this.store.updateJobGitInfo({
+        id: jobId,
+        branch_name: this.jobs.get(jobId).branch_name,
+        current_commit: sha,
+        updated_at: now
+      });
+      this.tasks.setStatus(jobId, taskId, 'COMMITTED', {
+        actor, metadata: { checkpoint_id: checkpoint.checkpoint_id, commit_sha: sha }
+      });
+      this.tasks.setCheckpoint(jobId, taskId, checkpoint.checkpoint_id);
+      return checkpoint;
     });
-    this.tasks.setStatus(jobId, taskId, 'COMMITTED', {
-      actor, metadata: { checkpoint_id: checkpoint.checkpoint_id, commit_sha: sha }
-    });
-    this.tasks.setCheckpoint(jobId, taskId, checkpoint.checkpoint_id);
-    return checkpoint;
   }
 }
