@@ -85,6 +85,17 @@ export class CommandRunner {
     const now = () => new Date().toISOString();
     const id = `CMD-${randomUUID()}`;
 
+    // Both denial paths persist an identical DENIED command_runs row differing
+    // only by error_code; share one builder so the row shape can't drift.
+    const denied = (code: string) => this.store.insertCommandRun({
+      id, job_id: jobId, workspace_id: workspace.id, command_id: commandId,
+      executable_path: null, args_json: JSON.stringify([]), cwd: null,
+      status: 'DENIED', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
+      stdout_path: null, stderr_path: null, stdout_bytes: null, stderr_bytes: null,
+      started_at: now(), ended_at: now(), duration_ms: 0,
+      error_code: code
+    });
+
     let definition;
     try {
       const policy = this.policyFor(workspace);
@@ -93,15 +104,9 @@ export class CommandRunner {
         throw new OrchestratorError('COMMAND_NOT_ALLOWED', `Network commands are not executable in M1.5: ${commandId}`);
       }
     } catch (error) {
-      this.event(jobId, 'TOOL_CALL_DENIED', actor, { command_id: commandId, error_code: (error as OrchestratorError).code ?? 'COMMAND_NOT_ALLOWED' });
-      return this.store.insertCommandRun({
-        id, job_id: jobId, workspace_id: workspace.id, command_id: commandId,
-        executable_path: null, args_json: JSON.stringify([]), cwd: null,
-        status: 'DENIED', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
-        stdout_path: null, stderr_path: null, stdout_bytes: null, stderr_bytes: null,
-        started_at: now(), ended_at: now(), duration_ms: 0,
-        error_code: (error as OrchestratorError).code ?? 'COMMAND_NOT_ALLOWED'
-      });
+      const code = (error as OrchestratorError).code ?? 'COMMAND_NOT_ALLOWED';
+      this.event(jobId, 'TOOL_CALL_DENIED', actor, { command_id: commandId, error_code: code });
+      return denied(code);
     }
 
     let executable: { path: string; version: string };
@@ -110,14 +115,7 @@ export class CommandRunner {
     } catch (error) {
       const code = (error && (error as any).code) ? (error as any).code : 'COMMAND_NOT_ALLOWED';
       this.event(jobId, 'TOOL_CALL_DENIED', actor, { command_id: commandId, error_code: code });
-      return this.store.insertCommandRun({
-        id, job_id: jobId, workspace_id: workspace.id, command_id: commandId,
-        executable_path: null, args_json: JSON.stringify([]), cwd: null,
-        status: 'DENIED', exit_code: null, signal: null, timed_out: 0, cancelled: 0,
-        stdout_path: null, stderr_path: null, stdout_bytes: null, stderr_bytes: null,
-        started_at: now(), ended_at: now(), duration_ms: 0,
-        error_code: code
-      });
+      return denied(code);
     }
     this.event(jobId, 'TOOL_CALL_ALLOWED', actor, {
       command_id: commandId, executable_path: executable.path, executable_version: executable.version, reason: request.reason ?? null

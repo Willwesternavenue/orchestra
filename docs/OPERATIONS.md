@@ -105,7 +105,8 @@ npm run cli -- recover
 # 現在の状態のまま再試行を再開する(理由は3種のいずれかが必須。attempt_countはリセットしない)
 npm run cli -- job:resolve JOB-... --resolution RESUME --reason PROCESS_RESTART
 # 許可される理由: PROCESS_RESTART / TRANSIENT_ENV_FAILURE / OPERATOR_FIXED_EXTERNAL
-# REPEATED_FAILURE由来の介入への理由なしRESUMEは拒否される
+# REPEATED_FAILURE由来の介入では RESUME は理由を付けても拒否される。
+# この場合は下記の ROLLBACK_AND_RESUME(additional-attempts 付き)を使うこと。
 
 # 指定Checkpointまで巻き戻してから再開する(reasonとadditional-attemptsが必須。
 # attempt上限は「現attempt_count + additional_attempts」として再計算する)
@@ -152,4 +153,4 @@ npm run m1:demo:exception
 
 `m1:demo:exception`はgreet(成功)→broken(max-attempts 2、依存greet)を登録し、`job:run`の自動rollback×2→エスカレーション→HTTP API(token付き)経由のCANCEL解決までを1コマンドで実行し、Job/Task/Intervention/rollback_runs/イベント種別をJSONで出力します。終了状態はJob `CANCELLED`です。
 
-テスト全件と合わせて確認する場合は`npm run m1:verify`(`npm test && m1:demo:happy && m1:demo:exception`)を使用します。ZIP + SHA-256の生成は`npm run m1:package`です。
+テスト全件と合わせて確認する場合は`npm run m1:verify`(`npm test && npm run m1:demo:happy && npm run m1:demo:exception`)を使用します。ZIP + SHA-256の生成は`npm run m1:package`です。

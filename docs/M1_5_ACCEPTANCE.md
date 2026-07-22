@@ -29,7 +29,7 @@ M1詳細仕様 v0.1(`docs/AUTONOMOUS_ORCHESTRATOR_M1_SPEC_v0.1.md`)§3 の受入
 | H1 | RESUME理由ゲート | T12 | `tests/m1_5.test.ts`: `H1/H2: RESUME is reason-gated and REPEATED_FAILURE requires ROLLBACK_AND_RESUME with additional attempts` |
 | H2 | additionalAttempts予算 | T12 | `tests/m1_5.test.ts`: 同上 + `M1.5 API: ROLLBACK_AND_RESUME via HTTP forwards reason+additionalAttempts; RESUME without reason is 4xx` |
 | H3 | TASK_GRAPH_BLOCKED昇格 | T12 | `tests/m1_5.test.ts`: `M1.5 task graph: self/unknown/cycle detection` + `H3: runner escalates TASK_GRAPH_BLOCKED instead of silent exit` |
-| H4 | API Token / Host / Content-Type | T13 | `tests/m1_5.test.ts`: `H4: API requires token for mutations and validates Host/Origin/Content-Type` |
+| H4 | API Token / Host / Content-Type | T13 | `tests/m1_5.test.ts`: `H4: API requires token for reads and mutations and validates Host/Origin/Content-Type` |
 | H5 | Happy / Exceptionデモ分離 | T14 | E2E: `npm run m1:demo:happy`(Job `TASK_COMMITTED`・Workspace `READY`・`worktree_clean: true`・`rollback_run.status: COMPLETED`)、`npm run m1:demo:exception`(Job `CANCELLED`・`rollback_runs: [COMPLETED, COMPLETED]`・intervention `REPEATED_FAILURE`→`CANCEL`)。両方とも自動テストではなく`m1:verify`が実行するE2Eデモ |
 | H6 | env Allowlist | T7 | `tests/m1_5.test.ts`: `H6: child commands receive allowlist env only (host env not inherited)` |
 
