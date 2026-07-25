@@ -153,3 +153,18 @@ test('M2-AT-011: globSubsumes containment', () => {
   assert.equal(globSubsumes('**', 'anything/at/all.txt'), true);
   assert.equal(globSubsumes('src/a/**', 'src/**'), false);
 });
+
+test('M2 assets: build-plan schema and prompt exist with required shape', () => {
+  const root = process.cwd();
+  const schema = JSON.parse(readFileSync(join(root, 'schemas/build-plan.schema.json'), 'utf8'));
+  assert.equal(schema.type, 'object');
+  assert.ok(schema.properties.tasks);
+  assert.ok(schema.properties.vertical_slice_task_id);
+  const t = schema.properties.tasks.items.properties;
+  assert.ok(t.command_ids, 'task schema must have command_ids');
+  assert.ok(!t.completion_commands, 'task schema must NOT have completion_commands (ADR-001)');
+  const prompt = readFileSync(join(root, 'prompts/planning-agent.md'), 'utf8');
+  for (const ph of ['{{PROJECT_SPEC}}', '{{COMMAND_CATALOG}}', '{{FEEDBACK}}']) {
+    assert.ok(prompt.includes(ph), `prompt must include ${ph}`);
+  }
+});
