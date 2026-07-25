@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { harness } from './m1.test.js';
+import { prepareReadyWorkspace } from './helpers.js';
 import { OrchestratorStore } from '../src/storage/orchestrator-store.js';
 import { computeCostJpy } from '../src/providers/cost.js';
 import { FakeProvider } from '../src/providers/fake-provider.js';
@@ -230,4 +231,40 @@ test('M2-AT-004: valid plan passes; each violation detected individually', () =>
   // V11: writer conflict between unordered tasks
   p = { schema_version: '0.1', vertical_slice_task_id: 'TASK-001', tasks: [ { ...validTask(), task_id: 'TASK-001', allowed_write_globs: ['src/**'] }, { ...validTask(), task_id: 'TASK-002', allowed_write_globs: ['src/a/**'], requirement_ids: [] } ] };
   assert.ok(rules(p).includes('V11'));
+});
+
+test('M2 createFromPlan: registers PENDING task with command_ids and null fixture_path', () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const t = h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'slice', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**'], forbidden_globs: [], command_ids: ['typecheck'],
+      cost_budget_jpy: 100, max_attempts: 2, risk_level: 'LOW'
+    }, 'PLANNER');
+    assert.equal(t.id, 'TASK-001');
+    assert.equal(t.status, 'PENDING');
+    assert.equal(t.fixture_path, null);
+    assert.deepEqual(t.command_ids, ['typecheck']);
+    assert.equal(t.max_attempts, 2);
+    assert.equal(t.cost_budget, 100);
+  } finally { h.close(); }
+});
+
+test('M2-AT-009: running a plan-derived (fixture_path null) task errors without corrupting state', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'slice', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**'], forbidden_globs: [], command_ids: ['verify_tests'],
+      cost_budget_jpy: 100, max_attempts: 2, risk_level: 'LOW'
+    }, 'PLANNER');
+    await assert.rejects(() => h.app.runner.runJob(job.id, 'TEST'), (e) => e.code === 'BUILDER_NOT_IMPLEMENTED');
+    // state intact: task still PENDING/READY, job not FAILED
+    const task = h.app.tasks.get(job.id, 'TASK-001');
+    assert.ok(['PENDING', 'READY'].includes(task.status));
+    assert.notEqual(h.app.jobs.get(job.id).status, 'FAILED_SAFE');
+  } finally { h.close(); }
 });

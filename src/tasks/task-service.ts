@@ -78,6 +78,44 @@ export class TaskService {
     });
   }
 
+  createFromPlan(jobId: string, planTask: any, actor = 'PLANNER'): any {
+    this.jobs.get(jobId);
+    const now = new Date().toISOString();
+    const id = planTask.task_id;
+    const existing = new Set(this.list(jobId).map((t) => t.id));
+    for (const dep of planTask.dependencies ?? []) {
+      if (!existing.has(dep)) throw new Error(`Plan dependency does not exist yet: ${dep} (register tasks in dependency order)`);
+    }
+    return this.store.insertTask({
+      job_id: jobId,
+      id,
+      type: planTask.type,
+      title: planTask.title,
+      status: 'PENDING',
+      dependencies: planTask.dependencies ?? [],
+      allowed_write_globs: planTask.allowed_write_globs ?? [],
+      forbidden_globs: planTask.forbidden_globs ?? [],
+      completion_commands: [],
+      command_ids: planTask.command_ids ?? [],
+      fixture_path: null,
+      max_attempts: planTask.max_attempts ?? this.config.runtime.max_task_attempts,
+      attempt_count: 0,
+      cost_budget: planTask.cost_budget_jpy ?? null,
+      actual_cost: 0,
+      checkpoint_id: null,
+      created_at: now,
+      updated_at: now
+    }, {
+      id: `EVT-${randomUUID()}`,
+      job_id: jobId,
+      task_id: id,
+      type: 'TASK_CREATED',
+      actor,
+      timestamp: now,
+      metadata: { title: planTask.title, from_plan: true, dependencies: planTask.dependencies ?? [] }
+    });
+  }
+
   get(jobId: string, taskId: string): any {
     const task = this.store.getTask(jobId, taskId);
     if (!task) throw new Error(`Task not found: ${jobId}/${taskId}`);

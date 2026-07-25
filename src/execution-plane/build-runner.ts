@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { randomUUID } from 'node:crypto';
 import { validateTaskGraph } from '../domain/task-graph.js';
+import { OrchestratorError } from '../domain/errors.js';
 
 const HALT_STATUSES = new Set([
   'PAUSED', 'CLOCK_STOPPED', 'HUMAN_INTERVENTION_REQUIRED',
@@ -62,6 +63,14 @@ export class BuildRunner {
           }
         }
         break;
+      }
+
+      // Guard MUST run before any task/job status mutation for this attempt (below),
+      // so a plan-derived task (no fixture yet — Builder ships in M3) fails cleanly
+      // without corrupting task/job state (M2-AT-009).
+      if (task.fixture_path === null || task.fixture_path === undefined) {
+        throw new OrchestratorError('BUILDER_NOT_IMPLEMENTED',
+          `Builder is implemented in M3; plan-derived task ${task.id} cannot run`);
       }
 
       const attempt = task.attempt_count + 1;
