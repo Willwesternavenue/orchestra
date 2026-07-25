@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node
 import { join } from 'node:path';
 import { harness } from './m1.test.js';
 import { OrchestratorStore } from '../src/storage/orchestrator-store.js';
+import { computeCostJpy } from '../src/providers/cost.js';
 
 test('M2 store: insertAgentRun persists and listAgentRuns returns parsed usage/cost (M2-AT-010)', () => {
   const h = harness();
@@ -34,4 +35,17 @@ test('M2 store: insertAgentRun persists and listAgentRuns returns parsed usage/c
       s2.close();
     }
   } finally { h.close(); }
+});
+
+test('M2 cost: computeCostJpy uses per-MTok pricing and fx', () => {
+  const pricing = { 'm': { input_usd_per_mtok: 3, output_usd_per_mtok: 15, cache_read_usd_per_mtok: 0.3 } };
+  const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_tokens: 0 };
+  const c = computeCostJpy('m', usage, pricing, 160);
+  assert.equal(c.cost_usd, 18);        // 3 + 15
+  assert.equal(c.cost_jpy, 2880);      // 18 * 160
+});
+
+test('M2 cost: unknown model yields zero cost, not a throw', () => {
+  const c = computeCostJpy('nope', { input_tokens: 100, output_tokens: 100, cache_read_tokens: 0 }, {}, 160);
+  assert.equal(c.cost_jpy, 0);
 });
