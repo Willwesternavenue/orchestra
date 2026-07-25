@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { join } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, cpSync } from 'node:fs';
 import { computeTemplateHash } from '../src/workspace/template-validator.js';
 
 export function writeTemplatePackage(root, templateId, { forbiddenFile = null, badHash = false } = {}) {
@@ -46,4 +46,30 @@ export async function prepareReadyWorkspace(h, jobId, actor = 'TEST') {
   const ws = await h.app.workspaces.prepare(jobId, actor);
   h.app.jobs.transition(jobId, 'READY', { actor, reason: 'fixture flow (M1 stand-in for planning)' });
   return ws;
+}
+
+// Copy the repo seed template + seed spec into the test root so the registry can
+// load 'inquiry-organizer' and the Build Request's source_spec_path resolves.
+// Must run BEFORE jobs.create() because validateBuildRequest checks that
+// source_spec_path exists. Returns the project-root-relative spec path.
+export function copySeedPlanningInputs(h) {
+  cpSync(
+    join(process.cwd(), 'templates/inquiry-organizer'),
+    join(h.root, 'templates/inquiry-organizer'),
+    { recursive: true }
+  );
+  mkdirSync(join(h.root, 'examples'), { recursive: true });
+  cpSync(
+    join(process.cwd(), 'seed-cases/inquiry-organizer/project_spec.json'),
+    join(h.root, 'examples/inquiry-organizer-spec.json')
+  );
+  return 'examples/inquiry-organizer-spec.json';
+}
+
+// Drive an already-created seed job through workspace preparation, leaving it at
+// PLANNING (does NOT transition to READY — that is PlanningService's job).
+export async function prepareSeedPlanningWorkspace(h, jobId, actor = 'TEST') {
+  h.app.jobs.transition(jobId, 'INPUT_VALIDATING', { actor });
+  h.app.jobs.transition(jobId, 'WORKSPACE_PREPARING', { actor });
+  return h.app.workspaces.prepare(jobId, actor);
 }

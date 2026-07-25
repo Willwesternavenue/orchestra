@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { harness } from './m1.test.js';
-import { prepareReadyWorkspace } from './helpers.js';
+import { prepareReadyWorkspace, copySeedPlanningInputs, prepareSeedPlanningWorkspace } from './helpers.js';
+import { PlanningService } from '../src/planning/planning-service.js';
 import { OrchestratorStore } from '../src/storage/orchestrator-store.js';
 import { computeCostJpy } from '../src/providers/cost.js';
 import { FakeProvider } from '../src/providers/fake-provider.js';
@@ -267,6 +268,107 @@ test('M2 seed: fake plan validates against seed spec and template policy', () =>
     assert.equal(policy.commands[cid].network, false);
     assert.equal(policy.commands[cid].mutates_files, false);
   }
+});
+
+// ---- PlanningService orchestration (M2-AT-005..008) --------------------------
+
+const seedSpecPath = () => join(process.cwd(), 'seed-cases/inquiry-organizer/project_spec.json');
+const validPlanEntry = () =>
+  JSON.parse(readFileSync(join(process.cwd(), 'seed-cases/inquiry-organizer/fake-plan-script.json'), 'utf8'))[0];
+
+// Create a seed job, prepare its workspace (leaving it at PLANNING), and wire a
+// FakeProvider (scripted with `scriptEntries`) into a fresh PlanningService.
+async function seededPlanning(h, scriptEntries) {
+  const specPath = copySeedPlanningInputs(h);
+  const job = h.app.jobs.create(
+    h.request({ template_id: 'inquiry-organizer', source_spec_path: specPath })
+  );
+  await prepareSeedPlanningWorkspace(h, job.id);
+  const scriptPath = join(h.root, 'fake-script.json');
+  writeFileSync(scriptPath, JSON.stringify(scriptEntries));
+  const provider = new FakeProvider({ project_root: h.root, providers: { fake: { script_path: 'fake-script.json' } } });
+  const planning = new PlanningService({
+    store: h.app.store, config: h.app.config, jobs: h.app.jobs,
+    tasks: h.app.tasks, workspaces: h.app.workspaces, provider
+  });
+  return { job, planning };
+}
+
+test('M2-AT-005: valid plan -> tasks registered (fixture_path null), artifacts, READY, agent_runs', async () => {
+  const h = harness();
+  try {
+    const { job, planning } = await seededPlanning(h, [validPlanEntry()]);
+    const result = await planning.plan(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'READY');
+    const tasks = h.app.tasks.list(job.id);
+    assert.ok(tasks.length >= 1);
+    assert.equal(tasks[0].fixture_path, null);
+    assert.equal(result.tasks.length, tasks.length);
+    // dependency order: TASK-001 registered before TASK-002 (which depends on it)
+    assert.equal(tasks[0].id, 'TASK-001');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('PLAN_CREATED'));
+    assert.ok(types.includes('PLAN_VALIDATED'));
+    assert.ok(types.includes('AGENT_RUN_COMPLETED'));
+    assert.equal(h.app.store.listAgentRuns(job.id).length, 1);
+    const runs = h.app.store.listAgentRuns(job.id);
+    assert.equal(runs[0].role, 'PLANNING');
+    assert.ok(runs[0].usage && runs[0].cost);
+    assert.ok(existsSync(join(h.app.config.project_root, 'orchestrator-output', job.id, 'build_plan.json')));
+    assert.ok(existsSync(join(h.app.config.project_root, 'orchestrator-output', job.id, 'task_graph.json')));
+    assert.ok(existsSync(join(h.app.config.project_root, 'orchestrator-output', job.id, 'planning_notes.md')));
+  } finally { h.close(); }
+});
+
+test('M2-AT-006: one invalid then valid -> regenerate -> READY, 2 agent_runs', async () => {
+  const h = harness();
+  try {
+    const valid = validPlanEntry();
+    const invalid = {
+      parsed: { schema_version: '0.1', vertical_slice_task_id: 'TASK-001', tasks: [{ ...valid.parsed.tasks[0], command_ids: ['does-not-exist'] }] },
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 }
+    };
+    const { job, planning } = await seededPlanning(h, [invalid, valid]);
+    await planning.plan(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'READY');
+    assert.ok(h.app.jobs.events(job.id).map((e) => e.type).includes('PLAN_REGENERATION_REQUESTED'));
+    assert.equal(h.app.store.listAgentRuns(job.id).length, 2);
+  } finally { h.close(); }
+});
+
+test('M2-AT-007: always invalid -> PLAN_REJECTED, no tasks', async () => {
+  const h = harness();
+  try {
+    const bad = {
+      parsed: { schema_version: '0.1', vertical_slice_task_id: 'TASK-001', tasks: [{ task_id: 'TASK-001', title: 'x', type: 'FEATURE', dependencies: [], allowed_write_globs: [], command_ids: [], max_attempts: 99, risk_level: 'LOW' }] },
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 }
+    };
+    const { job, planning } = await seededPlanning(h, [bad, bad, bad, bad]);
+    await planning.plan(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'PLAN_REJECTED');
+    assert.equal(h.app.tasks.list(job.id).length, 0);
+    assert.ok(h.app.jobs.events(job.id).map((e) => e.type).includes('PLAN_REJECTED'));
+  } finally { h.close(); }
+});
+
+test('M2-AT-008: provider error -> CLOCK_STOPPED -> resume -> PLANNING -> re-plan OK', async () => {
+  const h = harness();
+  try {
+    const { job, planning } = await seededPlanning(h, [validPlanEntry()]);
+    // A provider whose script is empty forces MODEL_PROVIDER_ERROR on generate().
+    writeFileSync(join(h.root, 'empty.json'), '[]');
+    const failing = new FakeProvider({ project_root: h.root, providers: { fake: { script_path: 'empty.json' } } });
+    const failingPlanning = new PlanningService({
+      store: h.app.store, config: h.app.config, jobs: h.app.jobs,
+      tasks: h.app.tasks, workspaces: h.app.workspaces, provider: failing
+    });
+    await assert.rejects(() => failingPlanning.plan(job.id, 'TEST'), (e) => e.code === 'MODEL_PROVIDER_ERROR');
+    assert.equal(h.app.jobs.get(job.id).status, 'CLOCK_STOPPED');
+    h.app.jobs.resume(job.id, 'operator retried', 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'PLANNING');
+    await planning.plan(job.id, 'TEST'); // original (valid) provider now succeeds
+    assert.equal(h.app.jobs.get(job.id).status, 'READY');
+  } finally { h.close(); }
 });
 
 test('M2-AT-009: running a plan-derived (fixture_path null) task errors without corrupting state', async () => {
