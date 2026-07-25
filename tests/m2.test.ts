@@ -4,12 +4,28 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import { harness } from './m1.test.js';
 import { OrchestratorStore } from '../src/storage/orchestrator-store.js';
 import { computeCostJpy } from '../src/providers/cost.js';
 import { FakeProvider } from '../src/providers/fake-provider.js';
+import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
 
 function mkdtempTmp() { return mkdtempSync(join(tmpdir(), 'orch-m2-')); }
+
+function startStub(handler) {
+  return new Promise((res) => {
+    const server = createServer((req, resp) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => handler(req, resp, body));
+    });
+    server.listen(0, '127.0.0.1', () => res({ server, port: server.address().port }));
+  });
+}
+function adapterConfig(port, overrides = {}) {
+  return { providers: { anthropic: { base_url: `http://127.0.0.1:${port}`, model_by_role: { PLANNING: 'claude-sonnet-5' }, max_output_tokens: 1024, timeout_seconds: 5, max_retries: 1, ...overrides } } };
+}
 
 test('M2 store: insertAgentRun persists and listAgentRuns returns parsed usage/cost (M2-AT-010)', () => {
   const h = harness();
@@ -70,4 +86,59 @@ test('M2 FakeProvider: returns scripted results in order, then errors (M2-AT-003
   assert.deepEqual(r2.parsed, { a: 2 });
   assert.deepEqual(r2.usage, { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 });
   await assert.rejects(() => provider.generate({ role: 'PLANNING', system: 's', user: 'u', outputSchema: {}, maxOutputTokens: 10, timeoutSeconds: 5, metadata: { jobId: 'J' } }), (e) => e.code === 'MODEL_PROVIDER_ERROR');
+});
+
+test('M2-AT-001: adapter builds forced tool_choice request and parses tool_use input', async () => {
+  let captured = null;
+  const { server, port } = await startStub((req, resp, body) => {
+    captured = { headers: req.headers, body: JSON.parse(body) };
+    resp.writeHead(200, { 'content-type': 'application/json' });
+    resp.end(JSON.stringify({
+      model: 'claude-sonnet-5', stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', name: 'submit_plan', input: { schema_version: '0.1', tasks: [] } }],
+      usage: { input_tokens: 11, output_tokens: 22, cache_read_input_tokens: 3 }
+    }));
+  });
+  try {
+    process.env.ANTHROPIC_API_KEY = 'sk-test-secret';
+    const adapter = new AnthropicAdapter(adapterConfig(port));
+    const r = await adapter.generate({ role: 'PLANNING', system: 'sys', user: 'usr', outputSchema: { type: 'object' }, maxOutputTokens: 500, timeoutSeconds: 5, metadata: { jobId: 'J' } });
+    assert.deepEqual(r.parsed, { schema_version: '0.1', tasks: [] });
+    assert.equal(r.model, 'claude-sonnet-5');
+    assert.equal(r.usage.input_tokens, 11);
+    assert.equal(r.usage.cache_read_tokens, 3);
+    assert.equal(captured.body.model, 'claude-sonnet-5');
+    assert.equal(captured.body.tool_choice.name, 'submit_plan');
+    assert.equal(captured.body.tools[0].input_schema.type, 'object');
+    assert.equal(captured.headers['x-api-key'], 'sk-test-secret');
+    assert.equal(captured.headers['anthropic-version'] !== undefined, true);
+  } finally { server.close(); delete process.env.ANTHROPIC_API_KEY; }
+});
+
+test('M2-AT-002: adapter retries 429 then succeeds; 5xx -> MODEL_PROVIDER_ERROR without leaking key', async () => {
+  let calls = 0;
+  const { server, port } = await startStub((req, resp, body) => {
+    calls++;
+    if (calls === 1) { resp.writeHead(429); resp.end('rate'); return; }
+    resp.writeHead(200, { 'content-type': 'application/json' });
+    resp.end(JSON.stringify({ model: 'm', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'submit_plan', input: { ok: true } }], usage: { input_tokens: 1, output_tokens: 1 } }));
+  });
+  try {
+    process.env.ANTHROPIC_API_KEY = 'sk-leak-me';
+    const adapter = new AnthropicAdapter(adapterConfig(port, { max_retries: 1 }));
+    const r = await adapter.generate({ role: 'PLANNING', system: 's', user: 'u', outputSchema: {}, maxOutputTokens: 10, timeoutSeconds: 5, metadata: { jobId: 'J' } });
+    assert.deepEqual(r.parsed, { ok: true });
+    assert.equal(calls, 2);
+  } finally { server.close(); }
+  // 5xx exhausts retries -> classified error, key never present
+  const { server: s2, port: p2 } = await startStub((req, resp) => { resp.writeHead(500); resp.end('boom'); });
+  try {
+    const adapter = new AnthropicAdapter(adapterConfig(p2, { max_retries: 0 }));
+    await assert.rejects(
+      () => adapter.generate({ role: 'PLANNING', system: 's', user: 'u', outputSchema: {}, maxOutputTokens: 10, timeoutSeconds: 5, metadata: { jobId: 'J' } }),
+      (e) => e.code === 'MODEL_PROVIDER_ERROR'
+        && !String(e.message).includes('sk-leak-me')
+        && !JSON.stringify(e.details ?? {}).includes('sk-leak-me')
+    );
+  } finally { s2.close(); delete process.env.ANTHROPIC_API_KEY; }
 });
