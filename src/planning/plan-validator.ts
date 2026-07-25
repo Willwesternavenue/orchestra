@@ -57,7 +57,11 @@ export function validatePlan(plan: any, context: any): any {
     const globs = t.allowed_write_globs ?? [];
     if (globs.length === 0) add('V6', `${t.task_id} has empty allowed_write_globs`);
     for (const g of globs) {
-      if (matchesAny(g, DEFAULT_FORBIDDEN_GLOBS) || DEFAULT_FORBIDDEN_GLOBS.some((f) => globSubsumes(f, g))) {
+      if (
+        matchesAny(g, DEFAULT_FORBIDDEN_GLOBS) ||
+        DEFAULT_FORBIDDEN_GLOBS.some((f) => globSubsumes(f, g)) ||
+        DEFAULT_FORBIDDEN_GLOBS.some((f) => globSubsumes(g, f))
+      ) {
         add('V6', `${t.task_id} write glob touches forbidden path: ${g}`);
       }
     }

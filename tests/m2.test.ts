@@ -218,6 +218,9 @@ test('M2-AT-004: valid plan passes; each violation detected individually', () =>
   // V6: forbidden glob touched
   p = validPlan(); p.tasks[0].allowed_write_globs = ['.git/**'];
   assert.ok(rules(p).includes('V6'));
+  // V6: task glob subsumes forbidden glob (broader-than-forbidden direction)
+  p = validPlan(); p.tasks[0].allowed_write_globs = ['**'];
+  assert.ok(rules(p).includes('V6'));
   // V8: over budget
   p = validPlan(); p.tasks[0].cost_budget_jpy = 999999;
   assert.ok(rules(validPlanOverBudget(p)).includes('V8'));
