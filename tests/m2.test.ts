@@ -10,6 +10,7 @@ import { OrchestratorStore } from '../src/storage/orchestrator-store.js';
 import { computeCostJpy } from '../src/providers/cost.js';
 import { FakeProvider } from '../src/providers/fake-provider.js';
 import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
+import { globSubsumes } from '../src/domain/glob.js';
 
 function mkdtempTmp() { return mkdtempSync(join(tmpdir(), 'orch-m2-')); }
 
@@ -141,4 +142,14 @@ test('M2-AT-002: adapter retries 429 then succeeds; 5xx -> MODEL_PROVIDER_ERROR 
         && !JSON.stringify(e.details ?? {}).includes('sk-leak-me')
     );
   } finally { s2.close(); delete process.env.ANTHROPIC_API_KEY; }
+});
+
+test('M2-AT-011: globSubsumes containment', () => {
+  assert.equal(globSubsumes('src/**', 'src/a/**'), true);
+  assert.equal(globSubsumes('src/**', 'src/a/b.js'), true);
+  assert.equal(globSubsumes('src/**', 'lib/a.js'), false);
+  assert.equal(globSubsumes('src/*.js', 'src/a/b.js'), false);
+  assert.equal(globSubsumes('src/*.js', 'src/x.js'), true);
+  assert.equal(globSubsumes('**', 'anything/at/all.txt'), true);
+  assert.equal(globSubsumes('src/a/**', 'src/**'), false);
 });
