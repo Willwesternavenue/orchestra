@@ -75,6 +75,13 @@ test('M2 cost: unknown model yields zero cost, not a throw', () => {
   assert.equal(c.cost_jpy, 0);
 });
 
+test('M2 cost: partial/malformed usage does not produce NaN', () => {
+  const pricing = { 'm': { input_usd_per_mtok: 3, output_usd_per_mtok: 15, cache_read_usd_per_mtok: 0.3 } };
+  const c = computeCostJpy('m', {}, pricing, 160);
+  assert.equal(c.cost_usd, 0);
+  assert.equal(c.cost_jpy, 0);
+});
+
 test('M2 FakeProvider: returns scripted results in order, then errors (M2-AT-003)', async () => {
   const dir = mkdtempTmp();
   const scriptPath = join(dir, 'script.json');
@@ -349,6 +356,7 @@ test('M2-AT-007: always invalid -> PLAN_REJECTED, no tasks', async () => {
     assert.equal(h.app.jobs.get(job.id).status, 'PLAN_REJECTED');
     assert.equal(h.app.tasks.list(job.id).length, 0);
     assert.ok(h.app.jobs.events(job.id).map((e) => e.type).includes('PLAN_REJECTED'));
+    assert.equal(h.app.jobs.events(job.id).filter((e) => e.type === 'PLAN_REJECTED').length, 1);
   } finally { h.close(); }
 });
 

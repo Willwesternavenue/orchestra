@@ -69,12 +69,12 @@ export class PlanningService {
       }
     }
 
-    // exhausted -> reject (terminal). transition() emits PLAN_REJECTED via STATUS_EVENT_TYPES;
-    // we additionally record a PLAN_REJECTED event carrying the validation errors.
-    this.jobs.transition(jobId, 'PLAN_REJECTED', { actor, reason: `plan validation failed after ${limit + 1} attempts` });
-    this.store.insertEvent({
-      id: `EVT-${randomUUID()}`, job_id: jobId, type: 'PLAN_REJECTED', actor,
-      timestamp: new Date().toISOString(), metadata: { errors: lastErrors }
+    // exhausted -> reject (terminal). transition() emits the single PLAN_REJECTED event
+    // (via STATUS_EVENT_TYPES), carrying the validation errors as metadata.
+    this.jobs.transition(jobId, 'PLAN_REJECTED', {
+      actor,
+      reason: `plan validation failed after ${limit + 1} attempts`,
+      metadata: { errors: lastErrors }
     });
     return { plan: null, tasks: [], rejected: true, errors: lastErrors };
   }

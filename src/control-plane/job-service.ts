@@ -113,6 +113,7 @@ export class JobService {
       actor: options.actor ?? 'CLI',
       reason: options.reason,
       failureCode: options.failureCode,
+      metadata: options.metadata,
       previousStatus: to === 'PAUSED' || to === 'CLOCK_STOPPED' ? from : null
     });
   }
