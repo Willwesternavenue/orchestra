@@ -11,6 +11,7 @@ import { computeCostJpy } from '../src/providers/cost.js';
 import { FakeProvider } from '../src/providers/fake-provider.js';
 import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
 import { globSubsumes } from '../src/domain/glob.js';
+import { validatePlan } from '../src/planning/plan-validator.js';
 
 function mkdtempTmp() { return mkdtempSync(join(tmpdir(), 'orch-m2-')); }
 
@@ -167,4 +168,63 @@ test('M2 assets: build-plan schema and prompt exist with required shape', () => 
   for (const ph of ['{{PROJECT_SPEC}}', '{{COMMAND_CATALOG}}', '{{FEEDBACK}}']) {
     assert.ok(prompt.includes(ph), `prompt must include ${ph}`);
   }
+});
+
+function baseContext() {
+  return {
+    projectSpec: {
+      features: [{ id: 'FEATURE-001', priority: 'CRITICAL' }],
+      acceptance_tests: [{ id: 'SEED-AT-001', criticality: 'CRITICAL' }]
+    },
+    commandPolicy: { schema_version: '0.1', commands: {
+      typecheck: { executable: 'npx', fixed_args: ['tsc','--noEmit'], allow_extra_args: false, timeout_seconds: 60, network: false, mutates_files: false },
+      netcmd:    { executable: 'npm', fixed_args: ['audit'], allow_extra_args: false, timeout_seconds: 60, network: true,  mutates_files: false },
+      buildcmd:  { executable: 'npm', fixed_args: ['run','build'], allow_extra_args: false, timeout_seconds: 60, network: false, mutates_files: true }
+    } },
+    targetCost: 10000,
+    maxTaskAttempts: 3
+  };
+}
+function validTask() {
+  return { task_id: 'TASK-001', title: 'slice', type: 'FEATURE', requirement_ids: ['FEATURE-001'], acceptance_test_ids: ['SEED-AT-001'], dependencies: [], allowed_write_globs: ['src/**'], forbidden_globs: [], command_ids: ['typecheck'], cost_budget_jpy: 100, max_attempts: 3, risk_level: 'LOW' };
+}
+function validPlan() { return { schema_version: '0.1', vertical_slice_task_id: 'TASK-001', tasks: [validTask()] }; }
+function validPlanOverBudget(p) { return p; }
+
+test('M2-AT-004: valid plan passes; each violation detected individually', () => {
+  const ok = validatePlan(validPlan(), baseContext());
+  assert.equal(ok.valid, true, JSON.stringify(ok.errors));
+
+  const rules = (plan) => validatePlan(plan, baseContext()).errors.map((e) => e.rule);
+
+  // V7: unknown command_id
+  let p = validPlan(); p.tasks[0].command_ids = ['nope'];
+  assert.ok(rules(p).includes('V7'));
+  // V7: network:true command
+  p = validPlan(); p.tasks[0].command_ids = ['netcmd'];
+  assert.ok(rules(p).includes('V7'));
+  // V7: mutates_files:true command
+  p = validPlan(); p.tasks[0].command_ids = ['buildcmd'];
+  assert.ok(rules(p).includes('V7'));
+  // V7: empty command_ids
+  p = validPlan(); p.tasks[0].command_ids = [];
+  assert.ok(rules(p).includes('V7'));
+  // V1: bad id
+  p = validPlan(); p.tasks[0].task_id = 'T1'; p.vertical_slice_task_id = 'T1';
+  assert.ok(rules(p).includes('V1'));
+  // V3: cycle
+  p = validPlan(); p.tasks = [ { ...validTask(), task_id: 'TASK-001', dependencies: ['TASK-002'] }, { ...validTask(), task_id: 'TASK-002', dependencies: ['TASK-001'] } ];
+  assert.ok(rules(p).includes('V3'));
+  // V6: forbidden glob touched
+  p = validPlan(); p.tasks[0].allowed_write_globs = ['.git/**'];
+  assert.ok(rules(p).includes('V6'));
+  // V8: over budget
+  p = validPlan(); p.tasks[0].cost_budget_jpy = 999999;
+  assert.ok(rules(validPlanOverBudget(p)).includes('V8'));
+  // V10: vertical slice missing/not FEATURE
+  p = validPlan(); p.vertical_slice_task_id = 'TASK-999';
+  assert.ok(rules(p).includes('V10'));
+  // V11: writer conflict between unordered tasks
+  p = { schema_version: '0.1', vertical_slice_task_id: 'TASK-001', tasks: [ { ...validTask(), task_id: 'TASK-001', allowed_write_globs: ['src/**'] }, { ...validTask(), task_id: 'TASK-002', allowed_write_globs: ['src/a/**'], requirement_ids: [] } ] };
+  assert.ok(rules(p).includes('V11'));
 });
