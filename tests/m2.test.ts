@@ -1,11 +1,15 @@
 // @ts-nocheck
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { harness } from './m1.test.js';
 import { OrchestratorStore } from '../src/storage/orchestrator-store.js';
 import { computeCostJpy } from '../src/providers/cost.js';
+import { FakeProvider } from '../src/providers/fake-provider.js';
+
+function mkdtempTmp() { return mkdtempSync(join(tmpdir(), 'orch-m2-')); }
 
 test('M2 store: insertAgentRun persists and listAgentRuns returns parsed usage/cost (M2-AT-010)', () => {
   const h = harness();
@@ -48,4 +52,22 @@ test('M2 cost: computeCostJpy uses per-MTok pricing and fx', () => {
 test('M2 cost: unknown model yields zero cost, not a throw', () => {
   const c = computeCostJpy('nope', { input_tokens: 100, output_tokens: 100, cache_read_tokens: 0 }, {}, 160);
   assert.equal(c.cost_jpy, 0);
+});
+
+test('M2 FakeProvider: returns scripted results in order, then errors (M2-AT-003)', async () => {
+  const dir = mkdtempTmp();
+  const scriptPath = join(dir, 'script.json');
+  writeFileSync(scriptPath, JSON.stringify([
+    { parsed: { a: 1 }, usage: { input_tokens: 5, output_tokens: 6, cache_read_tokens: 0 }, model: 'fake-x' },
+    { parsed: { a: 2 } }
+  ]));
+  const provider = new FakeProvider({ project_root: dir, providers: { fake: { script_path: 'script.json' } } });
+  const r1 = await provider.generate({ role: 'PLANNING', system: 's', user: 'u', outputSchema: {}, maxOutputTokens: 10, timeoutSeconds: 5, metadata: { jobId: 'J' } });
+  assert.deepEqual(r1.parsed, { a: 1 });
+  assert.equal(r1.model, 'fake-x');
+  assert.equal(r1.usage.input_tokens, 5);
+  const r2 = await provider.generate({ role: 'PLANNING', system: 's', user: 'u', outputSchema: {}, maxOutputTokens: 10, timeoutSeconds: 5, metadata: { jobId: 'J' } });
+  assert.deepEqual(r2.parsed, { a: 2 });
+  assert.deepEqual(r2.usage, { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 });
+  await assert.rejects(() => provider.generate({ role: 'PLANNING', system: 's', user: 'u', outputSchema: {}, maxOutputTokens: 10, timeoutSeconds: 5, metadata: { jobId: 'J' } }), (e) => e.code === 'MODEL_PROVIDER_ERROR');
 });
