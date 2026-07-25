@@ -48,5 +48,19 @@
     "termination_grace_seconds": 5,
     "max_log_bytes": 10485760,
     "allowed_executables": ["git", "node", "npm", "npx"]
+  },
+  "providers": {
+    "default": "fake",
+    "anthropic": {
+      "base_url": "https://api.anthropic.com",
+      "model_by_role": { "PLANNING": "claude-sonnet-5" },
+      "max_output_tokens": 8192,
+      "timeout_seconds": 120,
+      "max_retries": 1
+    },
+    "fake": { "script_path": "seed-cases/inquiry-organizer/fake-plan-script.json" },
+    "pricing": {
+      "claude-sonnet-5": { "input_usd_per_mtok": 3.0, "output_usd_per_mtok": 15.0, "cache_read_usd_per_mtok": 0.3 }
+    }
   }
 }

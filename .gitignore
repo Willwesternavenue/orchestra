@@ -4,6 +4,9 @@ dist/
 # Runtime data (SQLite DB, workspaces)
 .orchestrator-data/
 
+# Planning artifacts written by PlanningService.plan() / demos (build_plan.json, etc.)
+orchestrator-output/
+
 # Dependencies (none in M0/M1, but future-proof)
 node_modules/
 

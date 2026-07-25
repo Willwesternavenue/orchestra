@@ -170,6 +170,16 @@ function mapRollbackRun(row: any): any {
   };
 }
 
+function mapAgentRun(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, task_id: row.task_id, role: row.role,
+    provider: row.provider, model: row.model, prompt_hash: row.prompt_hash,
+    status: row.status, started_at: row.started_at, ended_at: row.ended_at,
+    usage: parseJson(row.usage_json), cost: parseJson(row.cost_json), created_at: row.created_at
+  };
+}
+
 export class OrchestratorStore {
   database: OrchestratorDatabase;
   db: any;
@@ -496,6 +506,25 @@ export class OrchestratorStore {
 
   listCommandRuns(jobId: string): any[] {
     return this.db.prepare('SELECT * FROM command_runs WHERE job_id = ? ORDER BY started_at ASC').all(jobId).map(mapCommandRun);
+  }
+
+  insertAgentRun(row: any, event?: any): any {
+    return this.database.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO agent_runs(id, job_id, task_id, role, provider, model, prompt_hash,
+          status, started_at, ended_at, usage_json, cost_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(row.id, row.job_id, row.task_id ?? null, row.role, row.provider, row.model,
+        row.prompt_hash, row.status, row.started_at, row.ended_at,
+        row.usage_json, row.cost_json, row.created_at);
+      if (event) this.insertEvent(event);
+      return mapAgentRun(this.db.prepare('SELECT * FROM agent_runs WHERE id = ?').get(row.id));
+    });
+  }
+
+  listAgentRuns(jobId: string): any[] {
+    return this.db.prepare('SELECT * FROM agent_runs WHERE job_id = ? ORDER BY started_at ASC, rowid ASC')
+      .all(jobId).map(mapAgentRun);
   }
 
   countRunningCommands(jobId: string): number {

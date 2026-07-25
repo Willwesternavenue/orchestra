@@ -91,6 +91,7 @@ export function createOrchestratorServer(app: any, token: string): any {
         if (sub === 'tasks') { app.jobs.get(jobId); return sendJson(res, 200, app.tasks.list(jobId)); }
         if (sub === 'checkpoints') { app.jobs.get(jobId); return sendJson(res, 200, app.store.listCheckpoints(jobId)); }
         if (sub === 'interventions') { app.jobs.get(jobId); return sendJson(res, 200, app.store.listInterventions(jobId)); }
+        if (sub === 'agent_runs') { app.jobs.get(jobId); return sendJson(res, 200, app.store.listAgentRuns(jobId)); }
         return sendJson(res, 404, { error: `Not found: ${path}` });
       }
 
@@ -110,6 +111,7 @@ export function createOrchestratorServer(app: any, token: string): any {
             operator: actor
           }));
         }
+        if (sub === 'plan') return sendJson(res, 200, await app.planning.plan(jobId, actor));
         return sendJson(res, 404, { error: `Not found: ${path}` });
       }
 

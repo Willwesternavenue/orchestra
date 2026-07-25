@@ -209,6 +209,27 @@ const MIGRATIONS = [
 
       ALTER TABLE tasks ADD COLUMN command_ids_json TEXT NOT NULL DEFAULT '[]';
     `
+  },
+  {
+    version: 4,
+    sql: `
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        task_id TEXT,
+        role TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        ended_at TEXT NOT NULL,
+        usage_json TEXT NOT NULL,
+        cost_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_job ON agent_runs(job_id, started_at);
+    `
   }
 ];
 

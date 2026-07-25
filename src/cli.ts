@@ -73,6 +73,9 @@ function help(): void {
   process.stdout.write(`  template:hash <template-id>\n`);
   process.stdout.write(`  m1:demo:happy\n`);
   process.stdout.write(`  m1:demo:exception\n`);
+  process.stdout.write(`  job:plan <job-id>\n`);
+  process.stdout.write(`  m2:demo\n`);
+  process.stdout.write(`  m2:smoke\n`);
   process.stdout.write(`  statuses\n`);
   process.stdout.write(`  demo\n`);
 }
@@ -298,6 +301,23 @@ async function main(): Promise<void> {
         });
         break;
       }
+      case 'job:plan': {
+        const jobId = required(positionals[0], 'job-id');
+        output(await app.planning.plan(jobId, 'CLI'));
+        break;
+      }
+      case 'm2:demo': {
+        await runM2Demo(app);
+        break;
+      }
+      case 'm2:smoke': {
+        if (!process.env.ANTHROPIC_API_KEY) {
+          process.stderr.write('m2:smoke requires ANTHROPIC_API_KEY\n');
+          process.exit(2);
+        }
+        await runM2Smoke(app);
+        break;
+      }
       case 'demo': {
         const requestPath = resolve(process.cwd(), 'examples/empty-build-request.json');
         let job = app.jobs.createFromFile(requestPath, 'M0_DEMO');
@@ -315,6 +335,48 @@ async function main(): Promise<void> {
   } finally {
     if (!keepAlive) app.close();
   }
+}
+
+// M2 demo: builds the seed (inquiry-organizer) job through WORKSPACE_PREPARING ->
+// PLANNING, then drives PlanningService.plan() with the default `fake` provider
+// (scripted via config.providers.fake.script_path, seed-cases/inquiry-organizer/
+// fake-plan-script.json) so the whole thing runs offline and deterministically.
+async function runM2Demo(app: any): Promise<void> {
+  app.recovery.recover();
+  const requestPath = resolve(process.cwd(), 'examples/m2-build-request.json');
+  const job = app.jobs.createFromFile(requestPath, 'M2_DEMO');
+  app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'M2_DEMO', reason: 'demo' });
+  app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'M2_DEMO', reason: 'demo' });
+  await app.workspaces.prepare(job.id, 'M2_DEMO'); // leaves job at PLANNING
+  await app.planning.plan(job.id, 'M2_DEMO');
+  output({
+    job: app.jobs.get(job.id),
+    tasks: app.tasks.list(job.id),
+    agent_runs: app.store.listAgentRuns(job.id)
+  });
+}
+
+// M2 smoke: a single real Anthropic API call (opt-in, requires ANTHROPIC_API_KEY).
+// No job/plan is created or persisted — this only verifies connectivity + the
+// forced tool_choice contract against the live API.
+async function runM2Smoke(app: any): Promise<void> {
+  const { AnthropicAdapter } = await import('./providers/anthropic-adapter.js');
+  const provider = new AnthropicAdapter(app.config);
+  const outputSchema = {
+    type: 'object',
+    properties: { ok: { type: 'boolean' } },
+    required: ['ok']
+  };
+  const result = await provider.generate({
+    role: 'PLANNING',
+    system: 'You are a smoke-test agent. Call submit_plan with {"ok": true} and nothing else.',
+    user: 'Respond by calling submit_plan with ok=true.',
+    outputSchema,
+    maxOutputTokens: 256,
+    timeoutSeconds: 30,
+    metadata: { jobId: 'M2-SMOKE' }
+  });
+  output({ status: 'ok', model: result.model, usage: result.usage, parsed: result.parsed });
 }
 
 function required(value: string | undefined, label: string): string {

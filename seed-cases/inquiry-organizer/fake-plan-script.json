@@ -1,0 +1,41 @@
+[
+  {
+    "parsed": {
+      "schema_version": "0.1",
+      "vertical_slice_task_id": "TASK-001",
+      "notes": "Vertical slice: register an inquiry end-to-end, then listing.",
+      "tasks": [
+        {
+          "task_id": "TASK-001",
+          "title": "Register an inquiry (vertical slice)",
+          "type": "FEATURE",
+          "requirement_ids": ["FEATURE-001"],
+          "acceptance_test_ids": ["SEED-AT-001"],
+          "dependencies": [],
+          "allowed_write_globs": ["src/inquiries/**", "tests/inquiries/**"],
+          "forbidden_globs": [],
+          "command_ids": ["typecheck", "test"],
+          "cost_budget_jpy": 1500,
+          "max_attempts": 3,
+          "risk_level": "MEDIUM"
+        },
+        {
+          "task_id": "TASK-002",
+          "title": "List and view inquiries",
+          "type": "FEATURE",
+          "requirement_ids": ["FEATURE-002"],
+          "acceptance_test_ids": ["SEED-AT-002"],
+          "dependencies": ["TASK-001"],
+          "allowed_write_globs": ["src/list/**", "tests/list/**"],
+          "forbidden_globs": [],
+          "command_ids": ["typecheck", "test"],
+          "cost_budget_jpy": 1200,
+          "max_attempts": 3,
+          "risk_level": "LOW"
+        }
+      ]
+    },
+    "usage": { "input_tokens": 1200, "output_tokens": 800, "cache_read_tokens": 0 },
+    "model": "claude-sonnet-5"
+  }
+]

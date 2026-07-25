@@ -29,3 +29,45 @@ export function matchesAny(path: string, patterns: string[]): boolean {
 // セキュリティ境界: 全タスクで共有される書き込み禁止 glob。
 // `**/.env*` はネストした .env(例: config/.env)を、`.env*` はルート直下の .env を捕捉する。
 export const DEFAULT_FORBIDDEN_GLOBS = ['.git/**', '**/.env*', '.env*', 'orchestrator/**'];
+
+// a subsumes b iff every concrete path matched by b is also matched by a.
+// Segment-wise recursion over the * / ** dialect used by globToRegExp.
+export function globSubsumes(a: string, b: string): boolean {
+  return subsume(a.split('/'), b.split('/'));
+}
+
+function subsume(a: string[], b: string[]): boolean {
+  if (a.length === 0) return b.length === 0;
+  const [ah, ...arest] = a;
+  if (ah === '**') {
+    // ** matches zero-or-more b segments; a's tail must subsume some suffix of b
+    for (let i = 0; i <= b.length; i++) {
+      if (subsume(arest, b.slice(i))) return true;
+    }
+    return false;
+  }
+  if (b.length === 0) return false;
+  const [bh, ...brest] = b;
+  if (bh === '**') return false;            // ** on b cannot be subsumed by a single a-segment
+  if (!segmentSubsumes(ah, bh)) return false;
+  return subsume(arest, brest);
+}
+
+// Does single-segment glob `a` match every string that single-segment glob `b` can produce?
+function segmentSubsumes(a: string, b: string): boolean {
+  if (a === '*') return true;               // * covers any single segment (no separators)
+  if (b === '*') return a === '*';          // only * subsumes *
+  // literal or *-containing pattern: a subsumes b iff a's regex matches every expansion of b.
+  // Sound (may be conservative): treat b's '*' as a literal probe and also require a to match b verbatim.
+  const aRe = segRe(a);
+  if (!aRe.test(b)) return false;
+  // if b has no wildcard, verbatim match is sufficient
+  if (!b.includes('*')) return true;
+  // b has '*': ensure a also has a compatible wildcard in the same place (conservative: equal patterns)
+  return a === b;
+}
+
+function segRe(seg: string): RegExp {
+  const escaped = seg.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+  return new RegExp(`^${escaped}$`);
+}

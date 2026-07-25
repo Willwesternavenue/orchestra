@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "vertical_slice_task_id", "tasks"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "vertical_slice_task_id": { "type": "string" },
+    "notes": { "type": "string" },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task_id", "title", "type", "dependencies", "allowed_write_globs", "command_ids", "max_attempts", "risk_level"],
+        "properties": {
+          "task_id": { "type": "string" },
+          "title": { "type": "string" },
+          "type": { "type": "string", "enum": ["BOOTSTRAP","DATA_MODEL","AUTH","FEATURE","AI_FLOW","INTEGRATION","TEST","SECURITY","DOCUMENTATION","PACKAGING"] },
+          "requirement_ids": { "type": "array", "items": { "type": "string" } },
+          "acceptance_test_ids": { "type": "array", "items": { "type": "string" } },
+          "dependencies": { "type": "array", "items": { "type": "string" } },
+          "allowed_write_globs": { "type": "array", "items": { "type": "string" } },
+          "forbidden_globs": { "type": "array", "items": { "type": "string" } },
+          "command_ids": { "type": "array", "items": { "type": "string" } },
+          "cost_budget_jpy": { "type": "number" },
+          "max_attempts": { "type": "integer" },
+          "risk_level": { "type": "string", "enum": ["LOW","MEDIUM","HIGH"] }
+        }
+      }
+    }
+  }
+}
