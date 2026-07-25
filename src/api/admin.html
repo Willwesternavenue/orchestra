@@ -40,6 +40,8 @@
   <table><thead><tr><th>ID</th><th>Task</th><th>Gate</th><th>Commit</th><th>Created</th></tr></thead><tbody id="checkpoints"></tbody></table>
   <h2>Interventions</h2>
   <table><thead><tr><th>Reason</th><th>Task</th><th>Note</th><th>Resolution</th><th>Resolved</th></tr></thead><tbody id="interventions"></tbody></table>
+  <h2>Agent Runs</h2>
+  <table><thead><tr><th>Model</th><th>Provider</th><th>Status</th><th>cost_jpy</th><th>Started</th></tr></thead><tbody id="agent-runs"></tbody></table>
   <h2>Events(直近30件)</h2>
   <table id="events-table"><thead><tr><th>Time</th><th>Type</th><th>Task</th><th>Actor</th><th>Detail</th></tr></thead><tbody id="events"></tbody></table>
 </div>
@@ -207,6 +209,17 @@ function interventionRow(row) {
   );
   return tr;
 }
+function agentRunRow(run) {
+  const tr = document.createElement('tr');
+  tr.append(
+    cell(run.model),
+    cell(run.provider),
+    cell(run.status, 'status'),
+    cell(run.cost ? run.cost.cost_jpy : '', 'status'),
+    cell(run.started_at, 'muted')
+  );
+  return tr;
+}
 function eventRow(event) {
   const tr = document.createElement('tr');
   tr.append(
@@ -220,11 +233,12 @@ function eventRow(event) {
 }
 
 async function refreshDetail() {
-  const [job, tasks, checkpoints, interventions, events] = await Promise.all([
+  const [job, tasks, checkpoints, interventions, agentRuns, events] = await Promise.all([
     api(`/jobs/${selectedJobId}`),
     api(`/jobs/${selectedJobId}/tasks`),
     api(`/jobs/${selectedJobId}/checkpoints`),
     api(`/jobs/${selectedJobId}/interventions`),
+    api(`/jobs/${selectedJobId}/agent_runs`),
     api(`/jobs/${selectedJobId}/events`)
   ]);
   latestCheckpoints = checkpoints;
@@ -234,6 +248,7 @@ async function refreshDetail() {
   el('tasks').replaceChildren(...tasks.map(taskRow));
   el('checkpoints').replaceChildren(...checkpoints.map(checkpointRow));
   el('interventions').replaceChildren(...interventions.map(interventionRow));
+  el('agent-runs').replaceChildren(...agentRuns.map(agentRunRow));
   el('events').replaceChildren(...events.slice(-30).reverse().map(eventRow));
 }
 

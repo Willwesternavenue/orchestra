@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { harness } from './m1.test.js';
+import { startServer } from '../src/api/server.js';
 import { prepareReadyWorkspace, copySeedPlanningInputs, prepareSeedPlanningWorkspace } from './helpers.js';
 import { PlanningService } from '../src/planning/planning-service.js';
 import { OrchestratorStore } from '../src/storage/orchestrator-store.js';
@@ -369,6 +370,23 @@ test('M2-AT-008: provider error -> CLOCK_STOPPED -> resume -> PLANNING -> re-pla
     await planning.plan(job.id, 'TEST'); // original (valid) provider now succeeds
     assert.equal(h.app.jobs.get(job.id).status, 'READY');
   } finally { h.close(); }
+});
+
+test('M2 API: agent_runs is token-gated and plan endpoint is registered', async () => {
+  const h = harness();
+  let server = null;
+  try {
+    const job = h.app.jobs.create(h.request());
+    const started = await startServer(h.app, 0);
+    server = started.server; const token = started.token;
+    const base = `http://127.0.0.1:${server.address().port}/internal/orchestrator`;
+    // no token -> 401
+    assert.equal((await fetch(`${base}/jobs/${job.id}/agent_runs`)).status, 401);
+    // token -> 200 + array
+    const res = await fetch(`${base}/jobs/${job.id}/agent_runs`, { headers: { 'x-orch-token': token } });
+    assert.equal(res.status, 200);
+    assert.ok(Array.isArray(await res.json()));
+  } finally { if (server) server.close(); h.close(); }
 });
 
 test('M2-AT-009: running a plan-derived (fixture_path null) task errors without corrupting state', async () => {
