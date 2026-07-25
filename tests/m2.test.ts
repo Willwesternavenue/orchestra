@@ -254,7 +254,7 @@ test('M2 createFromPlan: registers PENDING task with command_ids and null fixtur
 test('M2 seed: fake plan validates against seed spec and template policy', () => {
   const root = process.cwd();
   const spec = JSON.parse(readFileSync(join(root, 'seed-cases/inquiry-organizer/project_spec.json'), 'utf8'));
-  const policy = JSON.parse(readFileSync(join(root, 'seed-cases/inquiry-organizer/template/command-policy.json'), 'utf8'));
+  const policy = JSON.parse(readFileSync(join(root, 'templates/inquiry-organizer/command-policy.json'), 'utf8'));
   const script = JSON.parse(readFileSync(join(root, 'seed-cases/inquiry-organizer/fake-plan-script.json'), 'utf8'));
   const plan = script[0].parsed;
   const result = validatePlan(plan, {

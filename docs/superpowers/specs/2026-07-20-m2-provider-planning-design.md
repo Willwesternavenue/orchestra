@@ -205,9 +205,11 @@ AI を使わない決定論検査。**全ルールを評価してエラーを列
 
 - features/AT は §26.4〜26.7 を転記(SEED-AT-001〜009)
 
-### 7.1 Seed テンプレート(seed-cases/inquiry-organizer/template/、ADR-001)
+### 7.1 Seed テンプレート(templates/inquiry-organizer/、ADR-001)
 
 plan の `command_ids` を V7 が照合するため、seed ジョブの `workspace:create` が使う**最小テンプレート**(M1 パッケージ形式)を用意する。M2 は実コマンドを実行しない(実行は M3)ため `repository/` は最小で良い。
+
+テンプレート本体の正準配置は `templates/inquiry-organizer/`(`TemplateRegistry.load('inquiry-organizer')` が解決する場所)。`seed-cases/inquiry-organizer/` にはケース入力(`project_spec.json`、`fake-plan-script.json`)のみを置く。
 
 - `template-manifest.json`(必須フィールドのみ。M1.5 の manifest 契約に準拠)
 - `command-policy.json`: 完了ゲート用 `command_id` を定義。**すべて `network:false` かつ `mutates_files:false`**(V7 が要求)。例:
