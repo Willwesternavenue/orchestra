@@ -1,0 +1,30 @@
+{
+  "schema_version": "0.1",
+  "template_id": "inquiry-organizer",
+  "template_version": "1.0.0",
+  "display_name": "Inquiry Organizer",
+  "repository_root": "repository",
+  "default_branch": "main",
+  "required_files": [
+    "package.json",
+    "src/index.js"
+  ],
+  "forbidden_patterns": [
+    ".env",
+    ".env.*",
+    "**/.env",
+    "**/.env.*",
+    "node_modules/**",
+    ".git/**",
+    "*.pem",
+    "*.key"
+  ],
+  "baseline_commands": [
+    "test"
+  ],
+  "rollback_smoke_commands": [
+    "test"
+  ],
+  "database_adapter": "filesystem-test-db",
+  "content_sha256": "3bda77bbd4a98f091595d20c7032b8e9cdf93fdae323b43dee50cb58926cdbf8"
+}

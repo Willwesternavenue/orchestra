@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.1",
+  "project": { "id": "PRJ-SEED-001", "name": "inquiry-organizer", "summary": "Sales inquiry intake and triage tool" },
+  "tech_stack": ["nextjs", "typescript", "postgres"],
+  "features": [
+    { "id": "FEATURE-001", "title": "Register an inquiry", "priority": "CRITICAL" },
+    { "id": "FEATURE-002", "title": "List and view inquiries", "priority": "HIGH" }
+  ],
+  "flows": [{ "id": "FLOW-001", "title": "register -> list -> detail" }],
+  "acceptance_tests": [
+    { "id": "SEED-AT-001", "requirement_ids": ["FEATURE-001"], "criticality": "CRITICAL", "description": "can register an inquiry with required fields", "modifiable_after_build_start": false },
+    { "id": "SEED-AT-002", "requirement_ids": ["FEATURE-002"], "criticality": "HIGH", "description": "can list and open an inquiry", "modifiable_after_build_start": false }
+  ],
+  "out_of_scope": ["authentication", "external API integration"]
+}

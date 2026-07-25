@@ -251,6 +251,24 @@ test('M2 createFromPlan: registers PENDING task with command_ids and null fixtur
   } finally { h.close(); }
 });
 
+test('M2 seed: fake plan validates against seed spec and template policy', () => {
+  const root = process.cwd();
+  const spec = JSON.parse(readFileSync(join(root, 'seed-cases/inquiry-organizer/project_spec.json'), 'utf8'));
+  const policy = JSON.parse(readFileSync(join(root, 'seed-cases/inquiry-organizer/template/command-policy.json'), 'utf8'));
+  const script = JSON.parse(readFileSync(join(root, 'seed-cases/inquiry-organizer/fake-plan-script.json'), 'utf8'));
+  const plan = script[0].parsed;
+  const result = validatePlan(plan, {
+    projectSpec: spec, commandPolicy: policy,
+    targetCost: 1_000_000, maxTaskAttempts: 3
+  });
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  // every command_id used by the plan is network:false + mutates_files:false in policy
+  for (const t of plan.tasks) for (const cid of t.command_ids) {
+    assert.equal(policy.commands[cid].network, false);
+    assert.equal(policy.commands[cid].mutates_files, false);
+  }
+});
+
 test('M2-AT-009: running a plan-derived (fixture_path null) task errors without corrupting state', async () => {
   const h = harness();
   try {

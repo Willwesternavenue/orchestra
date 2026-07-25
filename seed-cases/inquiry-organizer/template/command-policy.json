@@ -1,0 +1,8 @@
+{
+  "schema_version": "0.1",
+  "commands": {
+    "typecheck": { "executable": "npx", "fixed_args": ["tsc", "--noEmit"], "allow_extra_args": false, "timeout_seconds": 120, "network": false, "mutates_files": false },
+    "test":      { "executable": "npm", "fixed_args": ["test"],           "allow_extra_args": false, "timeout_seconds": 300, "network": false, "mutates_files": false },
+    "lint":      { "executable": "npx", "fixed_args": ["eslint", "."],     "allow_extra_args": false, "timeout_seconds": 120, "network": false, "mutates_files": false }
+  }
+}
