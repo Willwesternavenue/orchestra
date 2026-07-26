@@ -1,7 +1,7 @@
 // @ts-nocheck
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -177,4 +177,49 @@ test('M3-AT-004b: read_file stays inside the repo and run_command goes through t
   assert.equal(unknown.isError, true);
 
   assert.deepEqual(TOOL_DEFINITIONS.map((t) => t.name).sort(), ['finish', 'read_file', 'run_command', 'write_file']);
+});
+
+test('M3-AT-004c: glob checks run on the normalized path, writes refuse to follow symlinks, and reads are scope-checked and truncated safely', async () => {
+  const root = tmpRoot();
+  const ctx = toolCtx(root);
+
+  // Critical 1: `src//.env` normalizes to `src/.env` (matches src/** so it would pass a
+  // naive check against the raw model string) but must still be caught by the
+  // `**/.env*` forbidden glob once the path is normalized.
+  const doubleSlashEnv = await executeTool({ id: 'g1', name: 'write_file', input: { path: 'src//.env', content: 'KEY=1' } }, ctx);
+  assert.equal(doubleSlashEnv.isError, true);
+  assert.equal(existsSync(join(root, 'src/.env')), false);
+  assert.equal(existsSync(join(root, '.env')), false);
+
+  const doubleSlashEnvLocal = await executeTool({ id: 'g2', name: 'write_file', input: { path: 'src//.env.local', content: 'KEY=1' } }, ctx);
+  assert.equal(doubleSlashEnvLocal.isError, true);
+  assert.equal(existsSync(join(root, 'src/.env.local')), false);
+
+  const doubleSlashEnvTests = await executeTool({ id: 'g3', name: 'write_file', input: { path: 'tests//.env', content: 'KEY=1' } }, ctx);
+  assert.equal(doubleSlashEnvTests.isError, true);
+  assert.equal(existsSync(join(root, 'tests/.env')), false);
+
+  // Critical 2: a dangling symlink whose target does not exist must not let a write
+  // escape the repository when the model asks to write through it.
+  const outsideDir = mkdtempSync(join(tmpdir(), 'orch-m3-outside-'));
+  const outsideTarget = join(outsideDir, 'pwned.js');
+  mkdirSync(join(root, 'src'), { recursive: true });
+  symlinkSync(outsideTarget, join(root, 'src/link.js'));
+  const symlinkWrite = await executeTool({ id: 'g4', name: 'write_file', input: { path: 'src/link.js', content: 'pwned' } }, ctx);
+  assert.equal(symlinkWrite.isError, true);
+  assert.equal(existsSync(outsideTarget), false);
+
+  // Important 3: read_file must apply the same forbidden-glob check as write_file.
+  writeFileSync(join(root, '.env'), 'SECRET=1');
+  const readEnv = await executeTool({ id: 'g5', name: 'read_file', input: { path: '.env' } }, ctx);
+  assert.equal(readEnv.isError, true);
+
+  // Important 4: maxReadBytes must bound the bytes actually read off disk, not just
+  // the character count after decoding the whole file into memory.
+  const bigCtx = toolCtx(root, { maxReadBytes: 16 });
+  writeFileSync(join(root, 'src/big.txt'), 'x'.repeat(1000));
+  const truncatedRead = await executeTool({ id: 'g6', name: 'read_file', input: { path: 'src/big.txt' } }, bigCtx);
+  assert.equal(truncatedRead.isError, false);
+  assert.match(truncatedRead.content, /truncated at 16 bytes/);
+  assert.ok(truncatedRead.content.length < 1000);
 });

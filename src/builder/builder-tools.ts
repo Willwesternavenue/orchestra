@@ -1,6 +1,9 @@
 // @ts-nocheck
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
+  statSync, writeFileSync
+} from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 import { assertSafeRelativePath, assertInsideRoot } from '../workspace/path-safety.js';
 
@@ -32,56 +35,100 @@ function fail(content: string): any { return { content, isError: true, finished:
 
 // Resolve a model-supplied relative path inside the repository. Returns null (caller
 // reports the error to the model) instead of throwing on any unsafe input.
-function resolveInside(repositoryPath: string, relPath: string): string | null {
+//
+// `abs` is the filesystem target to actually read/write. `rel` is that target
+// normalized (realpath-based) and re-expressed relative to the repository root with
+// forward slashes — this is what glob matching MUST run against, never the raw
+// model-supplied string, which can contain `//` or `.` segments that survive
+// `assertSafeRelativePath` but change which glob a naive string match sees.
+function resolveInside(repositoryPath: string, relPath: string): { abs: string; rel: string } | null {
   try {
     assertSafeRelativePath(relPath);
     const target = join(repositoryPath, relPath);
-    assertInsideRoot(target, repositoryPath);
-    return target;
+    const abs = assertInsideRoot(target, repositoryPath);
+    const realRoot = realpathSync(resolve(repositoryPath));
+    const rel = relative(realRoot, abs).split(sep).join('/');
+    return { abs, rel };
   } catch {
     return null;
   }
 }
 
+// True if `absPath` currently names a symlink. False (not an error) if nothing exists
+// there yet — that's the normal "about to create a new file" case. Any other stat
+// failure (e.g. permissions) is rethrown for the caller's try/catch to turn into fail().
+function isSymlink(absPath: string): boolean {
+  try {
+    return lstatSync(absPath).isSymbolicLink();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 export async function executeTool(toolUse: any, ctx: any): Promise<any> {
   const input = toolUse?.input ?? {};
+  const task = ctx?.task ?? {};
   switch (toolUse?.name) {
     case 'read_file': {
       if (typeof input.path !== 'string') return fail('read_file requires a string "path"');
-      const target = resolveInside(ctx.repositoryPath, input.path);
-      if (!target) return fail(`Path is outside the repository or unsafe: ${input.path}`);
+      const resolved = resolveInside(ctx.repositoryPath, input.path);
+      if (!resolved) return fail(`Path is outside the repository or unsafe: ${input.path}`);
+      const { abs, rel } = resolved;
+      const forbidden = [...(task.forbidden_globs ?? []), ...DEFAULT_FORBIDDEN_GLOBS];
+      if (matchesAny(rel, forbidden)) {
+        return fail(`Path is forbidden: ${rel}`);
+      }
       try {
-        const raw = readFileSync(target, 'utf8');
+        if (isSymlink(abs)) return fail(`Refusing to read through a symlink: ${rel}`);
         const limit = ctx.maxReadBytes ?? 65536;
-        return ok(raw.length > limit ? `${raw.slice(0, limit)}\n...[truncated at ${limit} bytes]` : raw);
+        const size = statSync(abs).size;
+        if (size > limit) {
+          const buf = Buffer.alloc(limit);
+          const fd = openSync(abs, 'r');
+          try {
+            readSync(fd, buf, 0, limit, 0);
+          } finally {
+            closeSync(fd);
+          }
+          return ok(`${buf.toString('utf8')}\n...[truncated at ${limit} bytes]`);
+        }
+        return ok(readFileSync(abs, 'utf8'));
       } catch (error) {
-        return fail(`Cannot read ${input.path}: ${(error as Error).message}`);
+        return fail(`Cannot read ${rel}: ${(error as Error).message}`);
       }
     }
     case 'write_file': {
       if (typeof input.path !== 'string' || typeof input.content !== 'string') {
         return fail('write_file requires string "path" and "content"');
       }
-      const target = resolveInside(ctx.repositoryPath, input.path);
-      if (!target) return fail(`Path is outside the repository or unsafe: ${input.path}`);
-      const forbidden = [...(ctx.task.forbidden_globs ?? []), ...DEFAULT_FORBIDDEN_GLOBS];
-      if (!matchesAny(input.path, ctx.task.allowed_write_globs ?? []) || matchesAny(input.path, forbidden)) {
-        return fail(`Path is outside the allowed write scope for ${ctx.task.id}: ${input.path}. Allowed: ${(ctx.task.allowed_write_globs ?? []).join(', ')}`);
+      const resolved = resolveInside(ctx.repositoryPath, input.path);
+      if (!resolved) return fail(`Path is outside the repository or unsafe: ${input.path}`);
+      const { abs, rel } = resolved;
+      const forbidden = [...(task.forbidden_globs ?? []), ...DEFAULT_FORBIDDEN_GLOBS];
+      if (!matchesAny(rel, task.allowed_write_globs ?? []) || matchesAny(rel, forbidden)) {
+        return fail(`Path is outside the allowed write scope for ${task.id}: ${rel}. Allowed: ${(task.allowed_write_globs ?? []).join(', ')}`);
       }
       try {
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, input.content);
-        return ok(`Wrote ${input.path} (${input.content.length} bytes)`);
+        if (isSymlink(abs)) return fail(`Refusing to write through a symlink: ${rel}`);
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, input.content);
+        return ok(`Wrote ${rel} (${input.content.length} bytes)`);
       } catch (error) {
-        return fail(`Cannot write ${input.path}: ${(error as Error).message}`);
+        return fail(`Cannot write ${rel}: ${(error as Error).message}`);
       }
     }
     case 'run_command': {
       if (typeof input.command_id !== 'string') return fail('run_command requires a string "command_id"');
-      const run = await ctx.commands.run({
-        jobId: ctx.jobId, workspace: ctx.workspace, commandId: input.command_id,
-        actor: ctx.actor, reason: `builder ${ctx.task.id}`
-      });
+      let run;
+      try {
+        run = await ctx.commands.run({
+          jobId: ctx.jobId, workspace: ctx.workspace, commandId: input.command_id,
+          actor: ctx.actor, reason: `builder ${task.id}`
+        });
+      } catch (error) {
+        return fail(`run_command failed: ${(error as Error).message}`);
+      }
       const excerpt = (path: string | null) => {
         if (!path) return '';
         try { return readFileSync(path, 'utf8').slice(0, 2000); } catch { return ''; }
@@ -90,8 +137,8 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
       return run.status === 'SUCCEEDED' ? ok(body) : fail(body);
     }
     case 'finish': {
-      const summary = typeof input.summary === 'string' ? input.summary : '';
-      return { content: 'Acknowledged. The orchestrator will now verify the task.', isError: false, finished: true, summary };
+      if (typeof input.summary !== 'string') return fail('finish requires a string "summary"');
+      return { content: 'Acknowledged. The orchestrator will now verify the task.', isError: false, finished: true, summary: input.summary };
     }
     default:
       return fail(`Unknown tool: ${toolUse?.name}`);
