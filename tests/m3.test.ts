@@ -1,12 +1,13 @@
 // @ts-nocheck
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { FakeProvider } from '../src/providers/fake-provider.js';
 import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
+import { executeTool, TOOL_DEFINITIONS } from '../src/builder/builder-tools.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m3-')); }
 
@@ -112,4 +113,68 @@ test('M3-AT-002: converse classifies 5xx as MODEL_PROVIDER_ERROR without leaking
         && !JSON.stringify(e.details ?? {}).includes('sk-m3-leak')
     );
   } finally { server.close(); delete process.env.ANTHROPIC_API_KEY; }
+});
+
+function toolCtx(root, overrides = {}) {
+  return {
+    repositoryPath: root,
+    jobId: 'JOB-T',
+    actor: 'TEST',
+    maxReadBytes: 65536,
+    task: { id: 'TASK-001', allowed_write_globs: ['src/**', 'tests/**'], forbidden_globs: [] },
+    workspace: { id: 'WS-1' },
+    commands: { run: async () => ({ status: 'SUCCEEDED', exit_code: 0, error_code: null, stdout_path: null, stderr_path: null }) },
+    ...overrides
+  };
+}
+
+test('M3-AT-004: write_file honours allowed globs and rejects everything else without writing', async () => {
+  const root = tmpRoot();
+  const ctx = toolCtx(root);
+
+  const ok = await executeTool({ id: 't1', name: 'write_file', input: { path: 'src/greet.js', content: 'export const greet = () => "hi";\n' } }, ctx);
+  assert.equal(ok.isError, false);
+  assert.equal(readFileSync(join(root, 'src/greet.js'), 'utf8').includes('greet'), true);
+
+  const outOfScope = await executeTool({ id: 't2', name: 'write_file', input: { path: 'rogue.txt', content: 'nope' } }, ctx);
+  assert.equal(outOfScope.isError, true);
+  assert.match(outOfScope.content, /scope/i);
+  assert.equal(existsSync(join(root, 'rogue.txt')), false);
+
+  const forbidden = await executeTool({ id: 't3', name: 'write_file', input: { path: 'src/.env', content: 'KEY=1' } }, ctx);
+  assert.equal(forbidden.isError, true);
+  assert.equal(existsSync(join(root, 'src/.env')), false);
+
+  const escape = await executeTool({ id: 't4', name: 'write_file', input: { path: '../outside.js', content: 'x' } }, ctx);
+  assert.equal(escape.isError, true);
+  assert.equal(existsSync(join(root, '../outside.js')), false);
+});
+
+test('M3-AT-004b: read_file stays inside the repo and run_command goes through the policy runner', async () => {
+  const root = tmpRoot();
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'src/index.js'), 'export const a = 1;\n');
+  let ranWith = null;
+  const ctx = toolCtx(root, { commands: { run: async (req) => { ranWith = req; return { status: 'SUCCEEDED', exit_code: 0, error_code: null, stdout_path: null, stderr_path: null }; } } });
+
+  const read = await executeTool({ id: 'r1', name: 'read_file', input: { path: 'src/index.js' } }, ctx);
+  assert.equal(read.isError, false);
+  assert.match(read.content, /export const a/);
+
+  const bad = await executeTool({ id: 'r2', name: 'read_file', input: { path: '/etc/hosts' } }, ctx);
+  assert.equal(bad.isError, true);
+
+  const cmd = await executeTool({ id: 'c1', name: 'run_command', input: { command_id: 'verify_tests' } }, ctx);
+  assert.equal(cmd.isError, false);
+  assert.equal(ranWith.commandId, 'verify_tests');
+  assert.equal(ranWith.jobId, 'JOB-T');
+
+  const fin = await executeTool({ id: 'f1', name: 'finish', input: { summary: 'all done' } }, ctx);
+  assert.equal(fin.finished, true);
+  assert.equal(fin.summary, 'all done');
+
+  const unknown = await executeTool({ id: 'u1', name: 'no_such_tool', input: {} }, ctx);
+  assert.equal(unknown.isError, true);
+
+  assert.deepEqual(TOOL_DEFINITIONS.map((t) => t.name).sort(), ['finish', 'read_file', 'run_command', 'write_file']);
 });
