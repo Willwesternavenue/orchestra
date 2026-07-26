@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import { FakeProvider } from '../src/providers/fake-provider.js';
+import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m3-')); }
 
@@ -45,4 +47,69 @@ test('M3 config: builder block and BUILDER model are configured', () => {
   assert.ok(cfg.providers.fake.builder_script_path);
   // the BUILDER model must be priced so builder cost is never silently zero
   assert.ok(cfg.providers.pricing[cfg.providers.anthropic.model_by_role.BUILDER]);
+});
+
+function startStub(handler) {
+  return new Promise((res) => {
+    const server = createServer((req, resp) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => handler(req, resp, body));
+    });
+    server.listen(0, '127.0.0.1', () => res({ server, port: server.address().port }));
+  });
+}
+function adapterConfig(port, overrides = {}) {
+  return { providers: { anthropic: { base_url: `http://127.0.0.1:${port}`, model_by_role: { BUILDER: 'claude-sonnet-5' }, max_output_tokens: 1024, timeout_seconds: 5, max_retries: 0, ...overrides } } };
+}
+
+test('M3-AT-001: converse builds a multi-tool request and parses text + tool_use', async () => {
+  let captured = null;
+  const { server, port } = await startStub((req, resp, body) => {
+    captured = JSON.parse(body);
+    resp.writeHead(200, { 'content-type': 'application/json' });
+    resp.end(JSON.stringify({
+      model: 'claude-sonnet-5', stop_reason: 'tool_use',
+      content: [
+        { type: 'text', text: 'I will write the file' },
+        { type: 'tool_use', id: 'tu_1', name: 'write_file', input: { path: 'src/a.js', content: 'x' } }
+      ],
+      usage: { input_tokens: 12, output_tokens: 34, cache_read_input_tokens: 5 }
+    }));
+  });
+  try {
+    process.env.ANTHROPIC_API_KEY = 'sk-m3-secret';
+    const adapter = new AnthropicAdapter(adapterConfig(port));
+    const turn = await adapter.converse({
+      role: 'BUILDER', system: 'sys',
+      messages: [{ role: 'user', content: 'build it' }],
+      tools: [{ name: 'write_file', description: 'write', input_schema: { type: 'object' } }],
+      maxOutputTokens: 500, timeoutSeconds: 5, metadata: { jobId: 'J', taskId: 'TASK-001' }
+    });
+    assert.equal(turn.text, 'I will write the file');
+    assert.equal(turn.toolUses.length, 1);
+    assert.equal(turn.toolUses[0].name, 'write_file');
+    assert.equal(turn.toolUses[0].id, 'tu_1');
+    assert.equal(turn.usage.cache_read_tokens, 5);
+    assert.equal(turn.stopReason, 'tool_use');
+    assert.equal(turn.content.length, 2);
+    assert.equal(captured.model, 'claude-sonnet-5');
+    assert.equal(captured.tool_choice.type, 'auto');
+    assert.equal(captured.tools[0].name, 'write_file');
+    assert.equal(captured.messages[0].content, 'build it');
+  } finally { server.close(); delete process.env.ANTHROPIC_API_KEY; }
+});
+
+test('M3-AT-002: converse classifies 5xx as MODEL_PROVIDER_ERROR without leaking the key', async () => {
+  const { server, port } = await startStub((req, resp) => { resp.writeHead(500); resp.end('boom'); });
+  try {
+    process.env.ANTHROPIC_API_KEY = 'sk-m3-leak';
+    const adapter = new AnthropicAdapter(adapterConfig(port));
+    await assert.rejects(
+      () => adapter.converse({ role: 'BUILDER', system: 's', messages: [{ role: 'user', content: 'x' }], tools: [], maxOutputTokens: 10, timeoutSeconds: 5, metadata: { jobId: 'J' } }),
+      (e) => e.code === 'MODEL_PROVIDER_ERROR'
+        && !String(e.message).includes('sk-m3-leak')
+        && !JSON.stringify(e.details ?? {}).includes('sk-m3-leak')
+    );
+  } finally { server.close(); delete process.env.ANTHROPIC_API_KEY; }
 });
