@@ -107,7 +107,12 @@ export class CheckpointService {
     const changes = entries.flatMap((entry: any) => (entry.origPath ? [entry.origPath, entry.path] : [entry.path]));
     const forbidden = [...task.forbidden_globs, ...DEFAULT_FORBIDDEN_GLOBS];
     for (const path of changes) {
-      if (!matchesAny(path, task.allowed_write_globs) || matchesAny(path, forbidden)) {
+      // Case-fold the forbidden-glob check (but not the allow-glob check): on a
+      // case-insensitive filesystem (APFS default, core.ignorecase=true) a
+      // case-variant of a forbidden path (e.g. `src/.ENV`) is the same on-disk file
+      // as the lowercase forbidden pattern, so it must be blocked identically.
+      const isForbidden = matchesAny(path, forbidden) || matchesAny(path.toLowerCase(), forbidden);
+      if (!matchesAny(path, task.allowed_write_globs) || isForbidden) {
         throw new Error(`Change is outside allowed write scope: ${path}`);
       }
     }

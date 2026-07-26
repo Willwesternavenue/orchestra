@@ -1,11 +1,20 @@
 // @ts-nocheck
 import {
-  closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
-  statSync, writeFileSync
+  closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync,
+  statSync, writeSync
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 import { assertSafeRelativePath, assertInsideRoot } from '../workspace/path-safety.js';
+
+// セキュリティ境界: forbidden glob の既定パターンは小文字で書かれているが、対象ファイル
+// システム(APFS 既定/`core.ignorecase=true`)は大文字小文字を区別しない。`src/.ENV` のような
+// 大文字化パスは元の rel と一致しなくても、小文字化した rel には一致させる必要がある。
+// 許可 glob 側(allowed_write_globs)は意図的に大文字小文字を区別したままにする。
+function isForbiddenPath(rel: string, forbidden: string[]): boolean {
+  return matchesAny(rel, forbidden) || matchesAny(rel.toLowerCase(), forbidden);
+}
 
 export const TOOL_DEFINITIONS = [
   {
@@ -72,16 +81,16 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
   switch (toolUse?.name) {
     case 'read_file': {
       if (typeof input.path !== 'string') return fail('read_file requires a string "path"');
-      const resolved = resolveInside(ctx.repositoryPath, input.path);
+      const resolved = resolveInside(ctx?.repositoryPath, input.path);
       if (!resolved) return fail(`Path is outside the repository or unsafe: ${input.path}`);
       const { abs, rel } = resolved;
       const forbidden = [...(task.forbidden_globs ?? []), ...DEFAULT_FORBIDDEN_GLOBS];
-      if (matchesAny(rel, forbidden)) {
+      if (isForbiddenPath(rel, forbidden)) {
         return fail(`Path is forbidden: ${rel}`);
       }
       try {
         if (isSymlink(abs)) return fail(`Refusing to read through a symlink: ${rel}`);
-        const limit = ctx.maxReadBytes ?? 65536;
+        const limit = ctx?.maxReadBytes ?? 65536;
         const size = statSync(abs).size;
         if (size > limit) {
           const buf = Buffer.alloc(limit);
@@ -91,7 +100,13 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
           } finally {
             closeSync(fd);
           }
-          return ok(`${buf.toString('utf8')}\n...[truncated at ${limit} bytes]`);
+          // Decode with StringDecoder (not buf.toString('utf8')) and do NOT call
+          // decoder.end(): write() withholds an incomplete trailing multibyte
+          // sequence instead of replacing it with U+FFFD, so a byte-boundary cut
+          // through a multibyte character never reaches the model as corrupt text.
+          const decoder = new StringDecoder('utf8');
+          const decoded = decoder.write(buf);
+          return ok(`${decoded}\n...[truncated at ${limit} bytes]`);
         }
         return ok(readFileSync(abs, 'utf8'));
       } catch (error) {
@@ -102,20 +117,32 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
       if (typeof input.path !== 'string' || typeof input.content !== 'string') {
         return fail('write_file requires string "path" and "content"');
       }
-      const resolved = resolveInside(ctx.repositoryPath, input.path);
+      const resolved = resolveInside(ctx?.repositoryPath, input.path);
       if (!resolved) return fail(`Path is outside the repository or unsafe: ${input.path}`);
       const { abs, rel } = resolved;
       const forbidden = [...(task.forbidden_globs ?? []), ...DEFAULT_FORBIDDEN_GLOBS];
-      if (!matchesAny(rel, task.allowed_write_globs ?? []) || matchesAny(rel, forbidden)) {
+      if (!matchesAny(rel, task.allowed_write_globs ?? []) || isForbiddenPath(rel, forbidden)) {
         return fail(`Path is outside the allowed write scope for ${task.id}: ${rel}. Allowed: ${(task.allowed_write_globs ?? []).join(', ')}`);
       }
+      // The lstat-then-write pattern used previously is TOCTOU-vulnerable: a symlink
+      // planted between the check and the write reopens the escape. Instead, perform
+      // the write itself with O_NOFOLLOW so the "is this a symlink" check and the
+      // write happen as one atomic syscall (open() refuses with ELOOP if the final
+      // path component is a symlink, dangling or not).
+      let fd;
       try {
-        if (isSymlink(abs)) return fail(`Refusing to write through a symlink: ${rel}`);
         mkdirSync(dirname(abs), { recursive: true });
-        writeFileSync(abs, input.content);
-        return ok(`Wrote ${rel} (${input.content.length} bytes)`);
+        fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644);
+        writeSync(fd, input.content, 'utf8');
+        return ok(`Wrote ${rel} (${Buffer.byteLength(input.content)} bytes)`);
       } catch (error) {
-        return fail(`Cannot write ${rel}: ${(error as Error).message}`);
+        const err = error as NodeJS.ErrnoException;
+        if (err.code === 'ELOOP') {
+          return fail(`Refusing to write through a symlink: ${rel}`);
+        }
+        return fail(`Cannot write ${rel}: ${err.message}`);
+      } finally {
+        if (fd !== undefined) closeSync(fd);
       }
     }
     case 'run_command': {

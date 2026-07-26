@@ -223,3 +223,40 @@ test('M3-AT-004c: glob checks run on the normalized path, writes refuse to follo
   assert.match(truncatedRead.content, /truncated at 16 bytes/);
   assert.ok(truncatedRead.content.length < 1000);
 });
+
+test('M3-AT-004d: forbidden-glob checks are case-folded, and multibyte truncation never returns corrupt bytes', async () => {
+  const root = tmpRoot();
+  const ctx = toolCtx(root);
+  mkdirSync(join(root, 'src'), { recursive: true });
+
+  // Case-folding regression: on a case-insensitive filesystem `src/.ENV` is the same
+  // on-disk file as the forbidden `src/.env`. The write must be rejected AND neither
+  // the requested casing nor the canonical lowercase casing may exist afterwards.
+  const upperEnvWrite = await executeTool({ id: 'h1', name: 'write_file', input: { path: 'src/.ENV', content: 'KEY=1' } }, ctx);
+  assert.equal(upperEnvWrite.isError, true);
+  assert.equal(existsSync(join(root, 'src/.ENV')), false);
+  assert.equal(existsSync(join(root, 'src/.env')), false);
+
+  // Same defect class on the read side: an uppercase request must not bypass the
+  // forbidden check just because the raw string doesn't match the lowercase glob.
+  writeFileSync(join(root, '.env'), 'SECRET=1');
+  const upperEnvRead = await executeTool({ id: 'h2', name: 'read_file', input: { path: '.ENV' } }, ctx);
+  assert.equal(upperEnvRead.isError, true);
+
+  // Multibyte truncation must not split a UTF-8 sequence at the byte boundary: the
+  // ASCII fixture used above can't discriminate a byte-cut from a code-unit-cut, so
+  // this uses a fixture where every character is a 3-byte UTF-8 sequence.
+  const multibyteCtx = toolCtx(root, { maxReadBytes: 1000 });
+  writeFileSync(join(root, 'src/multibyte.txt'), 'あ'.repeat(1000)); // 3000 bytes on disk
+  const multibyteRead = await executeTool({ id: 'h3', name: 'read_file', input: { path: 'src/multibyte.txt' } }, multibyteCtx);
+  assert.equal(multibyteRead.isError, false);
+  assert.match(multibyteRead.content, /truncated/);
+  const noticeBytes = Buffer.byteLength('\n...[truncated at 1000 bytes]', 'utf8');
+  assert.ok(
+    Buffer.byteLength(multibyteRead.content, 'utf8') <= 1000 + noticeBytes,
+    `expected truncated content to stay within the byte budget, got ${Buffer.byteLength(multibyteRead.content, 'utf8')} bytes`
+  );
+  // No replacement character: a split multibyte sequence must be dropped, not
+  // rendered as U+FFFD.
+  assert.equal(multibyteRead.content.includes('�'), false);
+});
