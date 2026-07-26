@@ -6,7 +6,7 @@
 - 対象マイルストーン: M1 Workspace・Git
 - ステータス: 実装開始用
 - 想定実装言語: TypeScript
-- 想定ランタイム: Node.js 22.5以上
+- 想定ランタイム: Node.js 22.6以上(`node --test` の glob パターン `tests/*.test.js` は 22.6.0 で追加)
 - M1完了条件: サンプルテンプレートからJob専用Workspaceを生成し、許可されたコマンドを実行し、Task相当のGit CommitとCheckpointを作成し、追跡済み・未追跡ファイルおよびテスト用DB状態を成功地点へ戻せること
 
 ---

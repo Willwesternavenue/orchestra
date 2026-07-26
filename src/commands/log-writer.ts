@@ -12,6 +12,7 @@ export class CommandLogWriter {
   private stdoutBytes = 0;
   private stderrBytes = 0;
   private limitFired = false;
+  private streamError: Error | null = null;
 
   constructor(opts: { dir: string; baseName: string; maxBytes: number; onLimit: () => void }) {
     mkdirSync(opts.dir, { recursive: true });
@@ -19,8 +20,17 @@ export class CommandLogWriter {
     this.stderrPath = join(opts.dir, `${opts.baseName}.stderr.log`);
     this.stdoutStream = createWriteStream(this.stdoutPath);
     this.stderrStream = createWriteStream(this.stderrPath);
+    // createWriteStream can emit 'error' on open/write failure. An unhandled
+    // 'error' event on a stream would throw and crash the process, so capture
+    // the first error here instead of letting it propagate uncaught.
+    this.stdoutStream.on('error', (err) => this.recordStreamError(err));
+    this.stderrStream.on('error', (err) => this.recordStreamError(err));
     this.maxBytes = opts.maxBytes;
     this.onLimit = opts.onLimit;
+  }
+
+  private recordStreamError(err: Error): void {
+    if (!this.streamError) this.streamError = err;
   }
 
   private checkLimit(): void {

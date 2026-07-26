@@ -5,7 +5,7 @@
   "description": "Phase 0A M0 skeleton for the autonomous development orchestrator",
   "type": "module",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.6.0"
   },
   "scripts": {
     "clean": "rm -rf dist",

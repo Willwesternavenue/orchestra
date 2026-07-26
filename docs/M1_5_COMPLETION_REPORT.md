@@ -35,16 +35,16 @@ M1(`0.1.0`)は Phase 0B の骨格実装であり、`docs/AUTONOMOUS_ORCHESTRATOR
 ## 自動テスト
 
 ```text
-Tests: 72
-Passed: 72
+Tests: 74
+Passed: 74
 Failed: 0
 ```
 
-内訳(top-levelの`test()`宣言数。`node:test`の`t.test`サブテストを含めた実行合計が72件):
+内訳(各ファイルを`node --test`で単独実行したときの`tests`件数。`node:test`の`t.test`サブテストを含む。合計74件):
 
 - `tests/m0.test.ts`: 9件(M0受入テスト)
-- `tests/m1.test.ts`: 16件(M1骨格テスト。うち`M1-AT-013: tasks, checkpoints, and interventions survive database reopen`はrestart後永続性を検証)
-- `tests/m1_5.test.ts`: 31件(M1.5受入テスト。M1-AT-001〜022の収束分 + H1〜H6)
+- `tests/m1.test.ts`: 17件(M1骨格テスト。うち`M1-AT-013: tasks, checkpoints, and interventions survive database reopen`はrestart後永続性を検証)
+- `tests/m1_5.test.ts`: 48件(M1.5受入テスト。M1-AT-001〜022の収束分 + H1〜H6)
 
 実行: `npm test`(`npm run clean && npm run build && node --test dist/tests/*.test.js`)
 

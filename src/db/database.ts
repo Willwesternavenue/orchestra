@@ -132,7 +132,7 @@ const MIGRATIONS = [
 
       CREATE TABLE IF NOT EXISTS workspace_locks (
         id TEXT PRIMARY KEY,
-        job_id TEXT NOT NULL UNIQUE,
+        job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id) ON DELETE CASCADE,
         workspace_id TEXT,
         owner_process_id INTEGER NOT NULL,
         owner_instance_id TEXT NOT NULL,
