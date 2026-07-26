@@ -5,16 +5,8 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
+import { matchesAny, isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 import { assertSafeRelativePath, assertInsideRoot } from '../workspace/path-safety.js';
-
-// セキュリティ境界: forbidden glob の既定パターンは小文字で書かれているが、対象ファイル
-// システム(APFS 既定/`core.ignorecase=true`)は大文字小文字を区別しない。`src/.ENV` のような
-// 大文字化パスは元の rel と一致しなくても、小文字化した rel には一致させる必要がある。
-// 許可 glob 側(allowed_write_globs)は意図的に大文字小文字を区別したままにする。
-function isForbiddenPath(rel: string, forbidden: string[]): boolean {
-  return matchesAny(rel, forbidden) || matchesAny(rel.toLowerCase(), forbidden);
-}
 
 export const TOOL_DEFINITIONS = [
   {
@@ -85,6 +77,8 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
       if (!resolved) return fail(`Path is outside the repository or unsafe: ${input.path}`);
       const { abs, rel } = resolved;
       const forbidden = [...(task.forbidden_globs ?? []), ...DEFAULT_FORBIDDEN_GLOBS];
+      // read_file is deny-list only (no allow-glob check): builders legitimately need
+      // to read files they will never write (e.g. reading src/index.js to write a test).
       if (isForbiddenPath(rel, forbidden)) {
         return fail(`Path is forbidden: ${rel}`);
       }
@@ -133,7 +127,7 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
       try {
         mkdirSync(dirname(abs), { recursive: true });
         fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644);
-        writeSync(fd, input.content, 'utf8');
+        writeSync(fd, input.content, null, 'utf8');
         return ok(`Wrote ${rel} (${Buffer.byteLength(input.content)} bytes)`);
       } catch (error) {
         const err = error as NodeJS.ErrnoException;
@@ -147,6 +141,7 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
     }
     case 'run_command': {
       if (typeof input.command_id !== 'string') return fail('run_command requires a string "command_id"');
+      if (!ctx?.commands?.run) return fail('run_command is unavailable');
       let run;
       try {
         run = await ctx.commands.run({

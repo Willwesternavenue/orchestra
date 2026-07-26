@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { FakeProvider } from '../src/providers/fake-provider.js';
 import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
 import { executeTool, TOOL_DEFINITIONS } from '../src/builder/builder-tools.js';
+import { isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../src/domain/glob.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m3-')); }
 
@@ -259,4 +260,58 @@ test('M3-AT-004d: forbidden-glob checks are case-folded, and multibyte truncatio
   // No replacement character: a split multibyte sequence must be dropped, not
   // rendered as U+FFFD.
   assert.equal(multibyteRead.content.includes('�'), false);
+});
+
+test('M3-AT-004e: isForbiddenPath is NFKC-fold-aware and two-sided, covers .env directory children, and every call site uses it', async () => {
+  // Direct unit assertions on the shared helper.
+  assert.equal(isForbiddenPath('orcheſtrator/x', DEFAULT_FORBIDDEN_GLOBS), true);
+  assert.equal(isForbiddenPath('src/app.js', DEFAULT_FORBIDDEN_GLOBS), false);
+
+  const root = tmpRoot();
+  mkdirSync(join(root, 'orchestrator'), { recursive: true });
+  writeFileSync(join(root, 'orchestrator/state.db'), 'REAL-SECRET-CONTENTS');
+  const ctx = toolCtx(root);
+
+  // Defect 1: Unicode compatibility look-alikes (ſ folds to s, ﬆ folds to st under
+  // NFKC) must not bypass the forbidden check via read_file.
+  const unicodeRead = await executeTool({ id: 'u1', name: 'read_file', input: { path: 'orcheſtrator/state.db' } }, ctx);
+  assert.equal(unicodeRead.isError, true);
+  assert.equal(String(unicodeRead.content).includes('REAL-SECRET-CONTENTS'), false);
+
+  const unicodeRead2 = await executeTool({ id: 'u1b', name: 'read_file', input: { path: 'orcheﬆrator/state.db' } }, ctx);
+  assert.equal(unicodeRead2.isError, true);
+  assert.equal(String(unicodeRead2.content).includes('REAL-SECRET-CONTENTS'), false);
+
+  // Same defect class via write_file when a task's own allowed_write_globs names the
+  // look-alike path (a task cannot use Unicode confusables to grant itself write
+  // access to what is really the orchestrator/** forbidden tree).
+  const unicodeWriteCtx = toolCtx(root, { task: { id: 'TASK-001', allowed_write_globs: ['orcheſtrator/**'], forbidden_globs: [] } });
+  const unicodeWrite = await executeTool({ id: 'u2', name: 'write_file', input: { path: 'orcheſtrator/pwned.txt', content: 'pwned' } }, unicodeWriteCtx);
+  assert.equal(unicodeWrite.isError, true);
+
+  // Defect 2: `.env` as a directory — children must be forbidden too, not just the
+  // `.env` entry itself. Both the pre-existing-directory case and the
+  // would-create-a-directory case must be rejected.
+  mkdirSync(join(root, 'src/.env'), { recursive: true });
+  writeFileSync(join(root, 'src/.env/credentials'), 'DOTENV-DIR-SECRET');
+  const dotEnvChildRead = await executeTool({ id: 'e1', name: 'read_file', input: { path: 'src/.env/credentials' } }, ctx);
+  assert.equal(dotEnvChildRead.isError, true);
+  assert.equal(String(dotEnvChildRead.content).includes('DOTENV-DIR-SECRET'), false);
+
+  const noDotEnvRoot = tmpRoot();
+  const noDotEnvCtx = toolCtx(noDotEnvRoot);
+  const dotEnvChildWrite = await executeTool({ id: 'e2', name: 'write_file', input: { path: 'src/.env/nested.txt', content: 'nope' } }, noDotEnvCtx);
+  assert.equal(dotEnvChildWrite.isError, true);
+  assert.equal(existsSync(join(noDotEnvRoot, 'src/.env')), false);
+
+  const rootDotEnvWrite = await executeTool({ id: 'e3', name: 'write_file', input: { path: '.env/prod', content: 'nope' } }, noDotEnvCtx);
+  assert.equal(rootDotEnvWrite.isError, true);
+  assert.equal(existsSync(join(noDotEnvRoot, '.env')), false);
+
+  // Defect 3: the fold must apply to the PATTERN as well as the path — an uppercase
+  // task-supplied forbidden_globs entry must still catch a lowercase path.
+  const upperForbiddenCtx = toolCtx(root, { task: { id: 'TASK-001', allowed_write_globs: ['src/**'], forbidden_globs: ['src/SECRETS/**'] } });
+  const upperForbiddenWrite = await executeTool({ id: 'f1', name: 'write_file', input: { path: 'src/secrets/a.txt', content: 'nope' } }, upperForbiddenCtx);
+  assert.equal(upperForbiddenWrite.isError, true);
+  assert.equal(existsSync(join(root, 'src/secrets/a.txt')), false);
 });
