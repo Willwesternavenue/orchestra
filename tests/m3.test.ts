@@ -9,6 +9,9 @@ import { FakeProvider } from '../src/providers/fake-provider.js';
 import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
 import { executeTool, TOOL_DEFINITIONS } from '../src/builder/builder-tools.js';
 import { isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../src/domain/glob.js';
+import { BuilderService } from '../src/builder/builder-service.js';
+import { harness } from './m1.test.js';
+import { prepareReadyWorkspace } from './helpers.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m3-')); }
 
@@ -314,4 +317,68 @@ test('M3-AT-004e: isForbiddenPath is NFKC-fold-aware and two-sided, covers .env 
   const upperForbiddenWrite = await executeTool({ id: 'f1', name: 'write_file', input: { path: 'src/secrets/a.txt', content: 'nope' } }, upperForbiddenCtx);
   assert.equal(upperForbiddenWrite.isError, true);
   assert.equal(existsSync(join(root, 'src/secrets/a.txt')), false);
+});
+
+function builderProvider(root, turns) {
+  writeFileSync(join(root, 'plan.json'), '[]');
+  writeFileSync(join(root, 'builder-turns.json'), JSON.stringify(turns));
+  return new FakeProvider({
+    project_root: root,
+    providers: { fake: { script_path: 'plan.json', builder_script_path: 'builder-turns.json' } }
+  });
+}
+
+test('M3-AT-005: builder loop stops on finish, aggregates usage, records an agent_run', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const task = h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'greet', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**', 'tests/**'], forbidden_globs: [],
+      command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 3, risk_level: 'LOW'
+    }, 'PLANNER');
+
+    const provider = builderProvider(h.root, [
+      { text: null, toolUses: [{ name: 'write_file', input: { path: 'src/greet.js', content: 'export function greet(n){return `Hello, ${n}!`;}\n' } }], usage: { input_tokens: 10, output_tokens: 20, cache_read_tokens: 0 } },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'greet added' } }], usage: { input_tokens: 5, output_tokens: 1, cache_read_tokens: 0 } }
+    ]);
+    const builder = new BuilderService({ store: h.app.store, config: h.app.config, jobs: h.app.jobs, commands: h.app.commands, workspaces: h.app.workspaces, provider });
+
+    const result = await builder.build({ jobId: job.id, task, workspace: ws, actor: 'TEST' });
+    assert.equal(result.finished, true);
+    assert.equal(result.turns, 2);
+    assert.equal(result.usage.input_tokens, 15);
+    assert.equal(existsSync(join(ws.repository_path, 'src/greet.js')), true);
+
+    const runs = h.app.store.listAgentRuns(job.id).filter((r) => r.role === 'BUILDER');
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].task_id, 'TASK-001');
+    assert.ok(runs[0].prompt_hash);
+    const serialized = JSON.stringify(runs[0]);
+    assert.ok(!serialized.includes('You are the Main Builder'), 'prompt body must not be persisted');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('AGENT_RUN_COMPLETED'));
+  } finally { h.close(); }
+});
+
+test('M3-AT-005b: builder loop stops at max_turns when the model never finishes', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const task = h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'loop', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**'], forbidden_globs: [],
+      command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 3, risk_level: 'LOW'
+    }, 'PLANNER');
+    const turn = { text: 'thinking', toolUses: [{ name: 'read_file', input: { path: 'src/index.js' } }] };
+    const provider = builderProvider(h.root, [turn, turn, turn, turn]);
+    const config = { ...h.app.config, builder: { ...h.app.config.builder, max_turns: 2 } };
+    const builder = new BuilderService({ store: h.app.store, config, jobs: h.app.jobs, commands: h.app.commands, workspaces: h.app.workspaces, provider });
+
+    const result = await builder.build({ jobId: job.id, task, workspace: ws, actor: 'TEST' });
+    assert.equal(result.turns, 2);
+    assert.equal(result.finished, false);
+  } finally { h.close(); }
 });
