@@ -1,7 +1,6 @@
 // @ts-nocheck
 import { randomUUID } from 'node:crypto';
 import { validateTaskGraph } from '../domain/task-graph.js';
-import { OrchestratorError } from '../domain/errors.js';
 
 const HALT_STATUSES = new Set([
   'PAUSED', 'CLOCK_STOPPED', 'HUMAN_INTERVENTION_REQUIRED',
@@ -17,6 +16,7 @@ export class BuildRunner {
   commands: any;
   workspaces: any;
   rollbacks: any;
+  builder: any;
 
   constructor(options: any) {
     this.store = options.store;
@@ -27,6 +27,7 @@ export class BuildRunner {
     this.commands = options.commands;
     this.workspaces = options.workspaces;
     this.rollbacks = options.rollbacks;
+    this.builder = options.builder;
   }
 
   async runJob(jobId: string, actor = 'RUNNER'): Promise<any> {
@@ -65,14 +66,6 @@ export class BuildRunner {
         break;
       }
 
-      // Guard MUST run before any task/job status mutation for this attempt (below),
-      // so a plan-derived task (no fixture yet — Builder ships in M3) fails cleanly
-      // without corrupting task/job state (M2-AT-009).
-      if (task.fixture_path === null || task.fixture_path === undefined) {
-        throw new OrchestratorError('BUILDER_NOT_IMPLEMENTED',
-          `Builder is implemented in M3; plan-derived task ${task.id} cannot run`);
-      }
-
       const attempt = task.attempt_count + 1;
       const retry = attempt > 1;
       if (!retry) {
@@ -81,7 +74,13 @@ export class BuildRunner {
       }
       this.tasks.incrementAttempt(jobId, task.id);
       this.tasks.setStatus(jobId, task.id, 'RUNNING', { actor, metadata: { attempt } });
-      this.tasks.applyFixture(jobId, task.id, workspacePath, actor);
+      if (task.fixture_path) {
+        this.tasks.applyFixture(jobId, task.id, workspacePath, actor);
+      } else {
+        // Plan-derived task: the Main Builder produces the working-tree change.
+        // Pass/fail is still decided below by the task's command_ids, never by the agent.
+        await this.builder.build({ jobId, task, workspace, actor });
+      }
 
       this.jobs.transition(jobId, 'TASK_VERIFYING', { actor, reason: `verify ${task.id} attempt ${attempt}` });
       this.tasks.setStatus(jobId, task.id, 'VERIFYING', { actor, metadata: { attempt } });

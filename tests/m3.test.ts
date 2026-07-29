@@ -10,6 +10,7 @@ import { AnthropicAdapter } from '../src/providers/anthropic-adapter.js';
 import { executeTool, TOOL_DEFINITIONS } from '../src/builder/builder-tools.js';
 import { isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../src/domain/glob.js';
 import { BuilderService } from '../src/builder/builder-service.js';
+import { BuildRunner } from '../src/execution-plane/build-runner.js';
 import { harness } from './m1.test.js';
 import { prepareReadyWorkspace } from './helpers.js';
 
@@ -380,5 +381,94 @@ test('M3-AT-005b: builder loop stops at max_turns when the model never finishes'
     const result = await builder.build({ jobId: job.id, task, workspace: ws, actor: 'TEST' });
     assert.equal(result.turns, 2);
     assert.equal(result.finished, false);
+  } finally { h.close(); }
+});
+
+const GREET_SRC = 'export function greet(name) {\n  return `Hello, ${name}!`;\n}\n';
+const GREET_TEST = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { greet } from '../src/greet.js';\n\ntest('greet', () => {\n  assert.equal(greet('World'), 'Hello, World!');\n});\n";
+
+function runnerWithBuilder(h, provider) {
+  const builder = new BuilderService({ store: h.app.store, config: h.app.config, jobs: h.app.jobs, commands: h.app.commands, workspaces: h.app.workspaces, provider });
+  return new BuildRunner({
+    store: h.app.store, config: h.app.config, jobs: h.app.jobs, tasks: h.app.tasks,
+    checkpoints: h.app.checkpoints, commands: h.app.commands, workspaces: h.app.workspaces,
+    rollbacks: h.app.rollbacks, builder
+  });
+}
+
+test('M3-AT-006: a plan-derived task is auto-implemented, verified and committed', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'add greet', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**', 'tests/**'], forbidden_globs: [],
+      command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 3, risk_level: 'LOW'
+    }, 'PLANNER');
+
+    const provider = builderProvider(h.root, [
+      { text: null, toolUses: [
+        { name: 'write_file', input: { path: 'src/greet.js', content: GREET_SRC } },
+        { name: 'write_file', input: { path: 'tests/greet.test.js', content: GREET_TEST } }
+      ] },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'greet implemented' } }] }
+    ]);
+
+    const result = await runnerWithBuilder(h, provider).runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, ['TASK-001']);
+    const task = h.app.tasks.get(job.id, 'TASK-001');
+    assert.equal(task.status, 'COMMITTED');
+    assert.ok(task.checkpoint_id);
+    assert.equal(h.app.git.statusPorcelain(h.app.workspaces.pathFor(job.id)).length, 0);
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('ALL_TASKS_COMPLETED'));
+  } finally { h.close(); }
+});
+
+test('M3-AT-007: a two-task plan is built task by task in dependency order', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    const common = { type: 'FEATURE', forbidden_globs: [], command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 3, risk_level: 'LOW' };
+    h.app.tasks.createFromPlan(job.id, { ...common, task_id: 'TASK-001', title: 'greet', dependencies: [], allowed_write_globs: ['src/greet.js', 'tests/greet.test.js'] }, 'PLANNER');
+    h.app.tasks.createFromPlan(job.id, { ...common, task_id: 'TASK-002', title: 'farewell', dependencies: ['TASK-001'], allowed_write_globs: ['src/farewell.js', 'tests/farewell.test.js'] }, 'PLANNER');
+
+    const FAREWELL_SRC = 'export function farewell(name) {\n  return `Goodbye, ${name}.`;\n}\n';
+    const FAREWELL_TEST = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { farewell } from '../src/farewell.js';\n\ntest('farewell', () => {\n  assert.equal(farewell('World'), 'Goodbye, World.');\n});\n";
+    const provider = builderProvider(h.root, [
+      { text: null, toolUses: [
+        { name: 'write_file', input: { path: 'src/greet.js', content: GREET_SRC } },
+        { name: 'write_file', input: { path: 'tests/greet.test.js', content: GREET_TEST } }
+      ] },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'greet done' } }] },
+      { text: null, toolUses: [
+        { name: 'write_file', input: { path: 'src/farewell.js', content: FAREWELL_SRC } },
+        { name: 'write_file', input: { path: 'tests/farewell.test.js', content: FAREWELL_TEST } }
+      ] },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'farewell done' } }] }
+    ]);
+
+    const result = await runnerWithBuilder(h, provider).runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, ['TASK-001', 'TASK-002']);
+    assert.equal(h.app.tasks.get(job.id, 'TASK-002').status, 'COMMITTED');
+    assert.equal(h.app.store.listAgentRuns(job.id).filter((r) => r.role === 'BUILDER').length, 2);
+    assert.ok(h.app.jobs.events(job.id).map((e) => e.type).includes('ALL_TASKS_COMPLETED'));
+  } finally { h.close(); }
+});
+
+test('M3-AT-009: fixture-backed tasks still run through applyFixture (no M1 regression)', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    h.app.tasks.createFromFixture(job.id, join(h.root, 'examples/m1-fixtures/fixture-greet.json'), { actor: 'TEST' });
+    // No builder turns are scripted: if the runner called the builder for a fixture
+    // task, the fake script would be exhausted and the run would fail.
+    const provider = builderProvider(h.root, []);
+    const result = await runnerWithBuilder(h, provider).runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, ['TASK-001']);
+    assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'COMMITTED');
   } finally { h.close(); }
 });

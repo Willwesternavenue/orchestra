@@ -397,20 +397,6 @@ test('M2 API: agent_runs is token-gated and plan endpoint is registered', async 
   } finally { if (server) server.close(); h.close(); }
 });
 
-test('M2-AT-009: running a plan-derived (fixture_path null) task errors without corrupting state', async () => {
-  const h = harness();
-  try {
-    const job = h.app.jobs.create(h.request());
-    const ws = await prepareReadyWorkspace(h, job.id);
-    h.app.tasks.createFromPlan(job.id, {
-      task_id: 'TASK-001', title: 'slice', type: 'FEATURE', dependencies: [],
-      allowed_write_globs: ['src/**'], forbidden_globs: [], command_ids: ['verify_tests'],
-      cost_budget_jpy: 100, max_attempts: 2, risk_level: 'LOW'
-    }, 'PLANNER');
-    await assert.rejects(() => h.app.runner.runJob(job.id, 'TEST'), (e) => e.code === 'BUILDER_NOT_IMPLEMENTED');
-    // state intact: task still PENDING/READY, job not FAILED
-    const task = h.app.tasks.get(job.id, 'TASK-001');
-    assert.ok(['PENDING', 'READY'].includes(task.status));
-    assert.notEqual(h.app.jobs.get(job.id).status, 'FAILED_SAFE');
-  } finally { h.close(); }
-});
+// M2-AT-009 (asserted the old BUILDER_NOT_IMPLEMENTED guard) is removed: M3 replaces
+// that guard by routing plan-derived tasks through the Main Builder. The equivalent
+// end-to-end path is now covered by M3-AT-006 in tests/m3.test.ts.
