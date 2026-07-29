@@ -22,7 +22,6 @@ export class AnthropicAdapter {
 
   async generate(request: any): Promise<any> {
     const model = this.modelFor(request.role);
-    const url = `${this.cfg.base_url ?? 'https://api.anthropic.com'}/v1/messages`;
     const payload = {
       model,
       max_tokens: request.maxOutputTokens ?? this.cfg.max_output_tokens ?? 4096,
@@ -31,13 +30,60 @@ export class AnthropicAdapter {
       tools: [{ name: 'submit_plan', input_schema: request.outputSchema }],
       tool_choice: { type: 'tool', name: 'submit_plan' }
     };
-    const maxRetries = this.cfg.max_retries ?? 1;
     const start = Date.now();
+    const json = await this.postMessages(payload, request.timeoutSeconds);
+    const block = (json.content ?? []).find((b: any) => b.type === 'tool_use' && b.name === 'submit_plan');
+    if (!block) throw new OrchestratorError('MODEL_PROVIDER_ERROR', 'Provider response missing submit_plan tool_use');
+    const u = json.usage ?? {};
+    return {
+      parsed: block.input,
+      rawText: null,
+      usage: { input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0, cache_read_tokens: u.cache_read_input_tokens ?? 0 },
+      model: json.model ?? model,
+      stopReason: json.stop_reason ?? 'tool_use',
+      durationMs: Date.now() - start
+    };
+  }
+
+  async converse(request: any): Promise<any> {
+    const model = this.modelFor(request.role);
+    const payload = {
+      model,
+      max_tokens: request.maxOutputTokens ?? this.cfg.max_output_tokens ?? 4096,
+      system: request.system,
+      messages: request.messages,
+      tools: request.tools,
+      tool_choice: { type: 'auto' }
+    };
+    const json = await this.postMessages(payload, request.timeoutSeconds);
+    const content = json.content ?? [];
+    const texts = content.filter((b: any) => b.type === 'text').map((b: any) => b.text);
+    const toolUses = content
+      .filter((b: any) => b.type === 'tool_use')
+      .map((b: any) => ({ id: b.id, name: b.name, input: b.input }));
+    const u = json.usage ?? {};
+    return {
+      text: texts.length > 0 ? texts.join('\n') : null,
+      toolUses,
+      content,
+      usage: {
+        input_tokens: u.input_tokens ?? 0,
+        output_tokens: u.output_tokens ?? 0,
+        cache_read_tokens: u.cache_read_input_tokens ?? 0
+      },
+      model: json.model ?? model,
+      stopReason: json.stop_reason ?? 'end_turn'
+    };
+  }
+
+  private async postMessages(payload: any, timeoutSeconds: number): Promise<any> {
+    const url = `${this.cfg.base_url ?? 'https://api.anthropic.com'}/v1/messages`;
+    const maxRetries = this.cfg.max_retries ?? 1;
     let attempt = 0;
     // eslint-disable-next-line no-constant-condition
     while (true) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), (request.timeoutSeconds ?? this.cfg.timeout_seconds ?? 120) * 1000);
+      const timer = setTimeout(() => controller.abort(), (timeoutSeconds ?? this.cfg.timeout_seconds ?? 120) * 1000);
       let response;
       try {
         response = await fetch(url, {
@@ -60,18 +106,7 @@ export class AnthropicAdapter {
         if (RETRYABLE.has(response.status) && attempt < maxRetries) { attempt++; await delay(attempt); continue; }
         throw new OrchestratorError('MODEL_PROVIDER_ERROR', `Provider returned HTTP ${response.status}`, { http_status: response.status, retries: attempt });
       }
-      const json = await response.json();
-      const block = (json.content ?? []).find((b: any) => b.type === 'tool_use' && b.name === 'submit_plan');
-      if (!block) throw new OrchestratorError('MODEL_PROVIDER_ERROR', 'Provider response missing submit_plan tool_use', { retries: attempt });
-      const u = json.usage ?? {};
-      return {
-        parsed: block.input,
-        rawText: null,
-        usage: { input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0, cache_read_tokens: u.cache_read_input_tokens ?? 0 },
-        model: json.model ?? model,
-        stopReason: json.stop_reason ?? 'tool_use',
-        durationMs: Date.now() - start
-      };
+      return response.json();
     }
   }
 }

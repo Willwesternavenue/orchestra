@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
+import { matchesAny, isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 import { OrchestratorError } from '../domain/errors.js';
 import { createDatabaseAdapter } from '../database-adapters/test-database-adapter.js';
 import type { CheckpointType } from '../types.js';
@@ -102,12 +102,20 @@ export class CheckpointService {
     if (task.status !== 'PASSED') throw new Error(`Task must be PASSED to commit, was ${task.status}`);
     const workspacePath = this.workspaces.pathFor(jobId);
 
-    const entries = this.git.statusEntries(workspacePath);
+    // Use statusEntriesAll (--untracked-files=all), not statusEntries: the default
+    // --untracked-files=normal collapses a newly created untracked directory to a
+    // single `?? dir/` entry, so the scope/forbidden check below would never see e.g.
+    // `dir/.env` created directly by model-authored run_command/verify_tests code
+    // (which is not filesystem-sandboxed and can bypass write_file entirely).
+    const entries = this.git.statusEntriesAll(workspacePath);
     if (entries.length === 0) throw new Error(`Task ${taskId} has no changes to commit`);
     const changes = entries.flatMap((entry: any) => (entry.origPath ? [entry.origPath, entry.path] : [entry.path]));
     const forbidden = [...task.forbidden_globs, ...DEFAULT_FORBIDDEN_GLOBS];
     for (const path of changes) {
-      if (!matchesAny(path, task.allowed_write_globs) || matchesAny(path, forbidden)) {
+      // isForbiddenPath is filesystem-equivalence-aware (case folding + NFKC), unlike a
+      // plain matchesAny — see src/domain/glob.ts. The allow-glob check stays a plain
+      // matchesAny (unchanged).
+      if (!matchesAny(path, task.allowed_write_globs) || isForbiddenPath(path, forbidden)) {
         throw new Error(`Change is outside allowed write scope: ${path}`);
       }
     }

@@ -28,7 +28,40 @@ export function matchesAny(path: string, patterns: string[]): boolean {
 
 // セキュリティ境界: 全タスクで共有される書き込み禁止 glob。
 // `**/.env*` はネストした .env(例: config/.env)を、`.env*` はルート直下の .env を捕捉する。
-export const DEFAULT_FORBIDDEN_GLOBS = ['.git/**', '**/.env*', '.env*', 'orchestrator/**'];
+// `**/.env*/**` / `.env*/**` は `.env` が「ファイルではなくディレクトリ」だった場合の子孫
+// (例: `src/.env/credentials`)を捕捉する — `.env*` 自体はエントリそのものにしかマッチしない。
+// `.git` (末尾 `/**` なし) は worktree/submodule レイアウトで `.git` がファイルになるケースを
+// 捕捉する。
+export const DEFAULT_FORBIDDEN_GLOBS = [
+  '.git', '.git/**', '**/.env*', '**/.env*/**', '.env*', '.env*/**', 'orchestrator/**'
+];
+
+// Filesystem-equivalence-aware fold for forbidden-path comparisons. A case-insensitive
+// volume (APFS default, core.ignorecase=true) treats `src/.ENV` as `src/.env`, and
+// Unicode NFKC compatibility decomposition folds look-alike code points (`ſ`→`s`,
+// `ﬆ`→`st`, `ß`→`ss`, ligatures like `ﬁ`/`ﬂ`/`ﬀ`) to their plain ASCII equivalents —
+// `String.prototype.toLowerCase()` does neither of these, so a raw glob match against
+// the model-supplied string is not sufficient to keep a builder or fixture out of a
+// forbidden path on such a filesystem.
+export function foldPath(value: string): string {
+  return value.normalize('NFKC').toLowerCase().split('ß').join('ss').split('ẞ').join('ss');
+}
+
+// Filesystem-equivalence-aware forbidden check, shared by every call site that must
+// keep a builder or fixture out of a forbidden path (builder-tools write/read,
+// checkpoint commit-scope check, fixture apply). Folds BOTH the path and the patterns
+// (an unfolded pattern like `src/SECRETS/**` must still catch `src/secrets/a.txt`) and
+// also matches the raw, unfolded forms so nothing that matched before stops matching —
+// this is a strict widening over a plain `matchesAny` call.
+//
+// Trade-off, accepted deliberately: on a case-SENSITIVE filesystem this can reject a
+// genuinely distinct path (e.g. `Orchestrator/x` vs. forbidden `orchestrator/**`).
+// That is the safe direction to err in for a security boundary.
+export function isForbiddenPath(path: string, forbidden: string[]): boolean {
+  if (matchesAny(path, forbidden)) return true;
+  const folded = foldPath(path);
+  return matchesAny(folded, forbidden.map(foldPath));
+}
 
 // a subsumes b iff every concrete path matched by b is also matched by a.
 // Segment-wise recursion over the * / ** dialect used by globToRegExp.

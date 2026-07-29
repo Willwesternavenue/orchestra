@@ -1,0 +1,27 @@
+[
+  {
+    "parsed": {
+      "schema_version": "0.1",
+      "vertical_slice_task_id": "TASK-001",
+      "notes": "Single vertical slice: implement greet and its test.",
+      "tasks": [
+        {
+          "task_id": "TASK-001",
+          "title": "Implement greet(name)",
+          "type": "FEATURE",
+          "requirement_ids": ["FEATURE-001"],
+          "acceptance_test_ids": ["GREET-AT-001"],
+          "dependencies": [],
+          "allowed_write_globs": ["src/**", "tests/**"],
+          "forbidden_globs": [],
+          "command_ids": ["verify_tests"],
+          "cost_budget_jpy": 500,
+          "max_attempts": 3,
+          "risk_level": "LOW"
+        }
+      ]
+    },
+    "usage": { "input_tokens": 800, "output_tokens": 400, "cache_read_tokens": 0 },
+    "model": "claude-sonnet-5"
+  }
+]

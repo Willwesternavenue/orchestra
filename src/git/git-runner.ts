@@ -100,6 +100,19 @@ export class GitRunner {
     return parsePorcelain(this.run(cwd, ['status', '--porcelain']).stdout);
   }
 
+  // Like statusEntries, but with --untracked-files=all so a newly created untracked
+  // directory is expanded into its individual files instead of collapsing to a single
+  // `?? dir/` entry. Model-authored code executed via run_command/verify_tests is not
+  // filesystem-sandboxed and can create such a directory outside write_file's scope
+  // check entirely; commitTask is the last boundary and must see every file inside it
+  // before staging (matchesAny/isForbiddenPath against the collapsed `dir/` entry would
+  // never look inside it). Used ONLY by checkpoint-service's commitTask — statusEntries
+  // itself must keep the collapsed form because rollback-service's recursive untracked
+  // cleanup (and its protectedPatterns semantics) relies on it.
+  statusEntriesAll(cwd: string): any[] {
+    return parsePorcelain(this.run(cwd, ['status', '--porcelain', '--untracked-files=all']).stdout);
+  }
+
   assertCommitState(cwd: string, expectedBranch: string): void {
     const branch = this.run(cwd, ['branch', '--show-current']).stdout.trim();
     if (branch === '') throw new OrchestratorError('GIT_DIRTY', 'Repository is in detached HEAD state');

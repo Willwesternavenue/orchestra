@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assertTaskTransition } from '../domain/task.js';
 import { TASK_STATUS_EVENT_TYPES } from '../events/event-types.js';
-import { matchesAny, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
+import { matchesAny, isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 
 function readFixture(fixturePath: string): any {
   const resolved = resolve(fixturePath);
@@ -201,7 +201,10 @@ export class TaskService {
       if (isAbsolute(path) || path.split('/').includes('..')) {
         throw new Error(`Fixture path is not a safe relative path: ${path}`);
       }
-      if (!matchesAny(path, task.allowed_write_globs) || matchesAny(path, forbidden)) {
+      // isForbiddenPath is filesystem-equivalence-aware (case folding + NFKC), unlike a
+      // plain matchesAny — see src/domain/glob.ts. The allow-glob check stays a plain
+      // matchesAny (unchanged).
+      if (!matchesAny(path, task.allowed_write_globs) || isForbiddenPath(path, forbidden)) {
         throw new Error(`Fixture path is outside allowed write scope: ${path}`);
       }
       const target = join(workspacePath, path);

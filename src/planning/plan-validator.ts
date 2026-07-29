@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { matchesAny, globSubsumes, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
+import { globSubsumes, isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 
 const ID_RE = /^TASK-\d{3}$/;
 
@@ -58,7 +58,7 @@ export function validatePlan(plan: any, context: any): any {
     if (globs.length === 0) add('V6', `${t.task_id} has empty allowed_write_globs`);
     for (const g of globs) {
       if (
-        matchesAny(g, DEFAULT_FORBIDDEN_GLOBS) ||
+        isForbiddenPath(g, DEFAULT_FORBIDDEN_GLOBS) ||
         DEFAULT_FORBIDDEN_GLOBS.some((f) => globSubsumes(f, g)) ||
         DEFAULT_FORBIDDEN_GLOBS.some((f) => globSubsumes(g, f))
       ) {
