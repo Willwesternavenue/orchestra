@@ -458,6 +458,34 @@ test('M3-AT-007: a two-task plan is built task by task in dependency order', asy
   } finally { h.close(); }
 });
 
+test('M3-AT-008: a builder that writes outside scope cannot get the task committed', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'rogue', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**'], forbidden_globs: [],
+      command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 1, risk_level: 'LOW'
+    }, 'PLANNER');
+
+    // The model asks to write outside the allowed globs, then finishes anyway.
+    const provider = builderProvider(h.root, [
+      { text: null, toolUses: [{ name: 'write_file', input: { path: 'rogue.txt', content: 'outside scope\n' } }] },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'claimed done' } }] }
+    ]);
+
+    const result = await runnerWithBuilder(h, provider).runJob(job.id, 'TEST');
+    // Tool-level enforcement: the file was never written, so the tree stays clean.
+    assert.equal(existsSync(join(ws.repository_path, 'rogue.txt')), false);
+    // With no changes to commit the task cannot pass; it is escalated, not committed.
+    assert.deepEqual(result.completed, []);
+    assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'ESCALATED');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    assert.equal(h.app.store.latestOpenIntervention(job.id).reason, 'REPEATED_FAILURE');
+  } finally { h.close(); }
+});
+
 test('M3-AT-009: fixture-backed tasks still run through applyFixture (no M1 regression)', async () => {
   const h = harness();
   try {
