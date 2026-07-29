@@ -231,6 +231,10 @@ test('M2-AT-004: valid plan passes; each violation detected individually', () =>
   // V6: task glob subsumes forbidden glob (broader-than-forbidden direction)
   p = validPlan(); p.tasks[0].allowed_write_globs = ['**'];
   assert.ok(rules(p).includes('V6'));
+  // V6: case-insensitive-filesystem-equivalent glob (`.ENV*` vs. forbidden `.env*`)
+  // must be caught too, not just an exact-cased match against DEFAULT_FORBIDDEN_GLOBS.
+  p = validPlan(); p.tasks[0].allowed_write_globs = ['.ENV*'];
+  assert.ok(rules(p).includes('V6'));
   // V8: over budget
   p = validPlan(); p.tasks[0].cost_budget_jpy = 999999;
   assert.ok(rules(validPlanOverBudget(p)).includes('V8'));

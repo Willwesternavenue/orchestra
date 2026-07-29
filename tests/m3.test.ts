@@ -179,10 +179,44 @@ test('M3-AT-004b: read_file stays inside the repo and run_command goes through t
   assert.equal(fin.finished, true);
   assert.equal(fin.summary, 'all done');
 
+  // A model-authored summary must be clamped before persistence, regardless of how
+  // long the model decides to make it.
+  const longSummary = 'x'.repeat(2000);
+  const finLong = await executeTool({ id: 'f2', name: 'finish', input: { summary: longSummary } }, ctx);
+  assert.equal(finLong.finished, true);
+  assert.equal(finLong.summary.length, 500);
+
   const unknown = await executeTool({ id: 'u1', name: 'no_such_tool', input: {} }, ctx);
   assert.equal(unknown.isError, true);
 
   assert.deepEqual(TOOL_DEFINITIONS.map((t) => t.name).sort(), ['finish', 'read_file', 'run_command', 'write_file']);
+});
+
+test('M3-AT-004f: run_command refuses a mutates_files:true command_id even though CommandRunner itself would only check network', async () => {
+  const root = tmpRoot();
+  mkdirSync(join(root, '.orchestrator'), { recursive: true });
+  writeFileSync(join(root, '.orchestrator/command-policy.snapshot.json'), JSON.stringify({
+    schema_version: '0.1',
+    commands: {
+      verify_tests: { executable: 'node', fixed_args: ['--test'], allow_extra_args: false, timeout_seconds: 30, network: false, mutates_files: false },
+      mutating_cmd: { executable: 'node', fixed_args: ['--eval', '1'], allow_extra_args: false, timeout_seconds: 30, network: false, mutates_files: true }
+    }
+  }));
+  let ranWith = null;
+  const ctx = toolCtx(root, {
+    workspace: { id: 'WS-1', workspace_root: root },
+    commands: { run: async (req) => { ranWith = req; return { status: 'SUCCEEDED', exit_code: 0, error_code: null, stdout_path: null, stderr_path: null }; } }
+  });
+
+  const mutating = await executeTool({ id: 'm1', name: 'run_command', input: { command_id: 'mutating_cmd' } }, ctx);
+  assert.equal(mutating.isError, true);
+  assert.match(mutating.content, /mutat/i);
+  assert.equal(ranWith, null, 'CommandRunner must never be invoked for a mutating command_id');
+
+  // A non-mutating command_id must still be allowed through unchanged.
+  const ok = await executeTool({ id: 'm2', name: 'run_command', input: { command_id: 'verify_tests' } }, ctx);
+  assert.equal(ok.isError, false);
+  assert.equal(ranWith.commandId, 'verify_tests');
 });
 
 test('M3-AT-004c: glob checks run on the normalized path, writes refuse to follow symlinks, and reads are scope-checked and truncated safely', async () => {
@@ -499,6 +533,73 @@ test('M3-AT-009: fixture-backed tasks still run through applyFixture (no M1 regr
     const result = await runnerWithBuilder(h, provider).runJob(job.id, 'TEST');
     assert.deepEqual(result.completed, ['TASK-001']);
     assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'COMMITTED');
+  } finally { h.close(); }
+});
+
+test('M3-AT-011: a provider error inside builder.build() settles into the retry/escalation path instead of wedging the job', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'rogue provider', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**'], forbidden_globs: [],
+      command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 1, risk_level: 'LOW'
+    }, 'PLANNER');
+
+    // Empty builder script: the very first converse() call throws MODEL_PROVIDER_ERROR
+    // (builderIndex 0 >= script.length 0), simulating an exhausted/failed provider.
+    const provider = builderProvider(h.root, []);
+
+    // Must resolve, not reject: a builder failure must never escape runJob uncaught.
+    const result = await runnerWithBuilder(h, provider).runJob(job.id, 'TEST');
+
+    assert.deepEqual(result.completed, []);
+    const task = h.app.tasks.get(job.id, 'TASK-001');
+    assert.equal(task.status, 'ESCALATED', 'task must not be left wedged in RUNNING');
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    const intervention = h.app.store.latestOpenIntervention(job.id);
+    assert.ok(intervention, 'an open intervention must exist');
+    assert.equal(intervention.reason, 'REPEATED_FAILURE');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('AGENT_RUN_FAILED'), 'a provider failure must be recorded as AGENT_RUN_FAILED');
+  } finally { h.close(); }
+});
+
+test('M3-AT-012: commitTask backstop sees inside a newly created untracked directory (not just the collapsed `dir/` entry)', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const task = h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'sneaky dir', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**'], forbidden_globs: [],
+      command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 1, risk_level: 'LOW'
+    }, 'PLANNER');
+
+    const headBefore = h.app.git.revParse(ws.repository_path);
+
+    // Simulate model-authored code executed outside write_file (e.g. via run_command /
+    // verify_tests, which is not filesystem-sandboxed) creating a brand new untracked
+    // directory containing both an allowed file and a forbidden .env file. With the
+    // default `git status --porcelain` (-unormal) this directory collapses to a single
+    // `?? src/config/` entry, which matches `src/**` and never reveals the .env inside.
+    mkdirSync(join(ws.repository_path, 'src/config'), { recursive: true });
+    writeFileSync(join(ws.repository_path, 'src/config/.env'), 'SECRET=1');
+    writeFileSync(join(ws.repository_path, 'src/config/a.js'), 'export const a = 1;\n');
+
+    for (const status of ['READY', 'RUNNING', 'VERIFYING', 'PASSED']) {
+      h.app.tasks.setStatus(job.id, task.id, status, { actor: 'TEST', metadata: {} });
+    }
+
+    await assert.rejects(
+      () => h.app.checkpoints.commitTask(job.id, task.id, 'TEST'),
+      /scope/i
+    );
+
+    const headAfter = h.app.git.revParse(ws.repository_path);
+    assert.equal(headAfter, headBefore, 'no commit must have been created');
+    assert.equal(h.app.tasks.get(job.id, task.id).status, 'PASSED', 'task status must be unchanged by the rejected commit');
   } finally { h.close(); }
 });
 

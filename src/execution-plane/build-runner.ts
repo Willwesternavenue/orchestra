@@ -74,25 +74,35 @@ export class BuildRunner {
       }
       this.tasks.incrementAttempt(jobId, task.id);
       this.tasks.setStatus(jobId, task.id, 'RUNNING', { actor, metadata: { attempt } });
+      let failure: any = null;
       if (task.fixture_path) {
         this.tasks.applyFixture(jobId, task.id, workspacePath, actor);
       } else {
         // Plan-derived task: the Main Builder produces the working-tree change.
         // Pass/fail is still decided below by the task's command_ids, never by the agent.
-        await this.builder.build({ jobId, task, workspace, actor });
+        // A provider failure (5xx past retries, timeout, exhausted fake script) must not
+        // escape runJob uncaught — that would leave the task RUNNING (a status
+        // nextRunnable never selects) and wedge the job forever. Route it into the same
+        // failure machinery as a failed verify command instead.
+        try {
+          await this.builder.build({ jobId, task, workspace, actor });
+        } catch (error) {
+          failure = { command_id: '<builder>', status: 'BUILDER_ERROR', error_code: (error as any)?.code ?? 'MODEL_PROVIDER_ERROR' };
+        }
       }
 
       this.jobs.transition(jobId, 'TASK_VERIFYING', { actor, reason: `verify ${task.id} attempt ${attempt}` });
       this.tasks.setStatus(jobId, task.id, 'VERIFYING', { actor, metadata: { attempt } });
 
-      let failure: any = null;
-      for (const commandId of task.command_ids) {
-        const run = await this.commands.run({
-          jobId, workspace, commandId, actor, reason: `verify ${task.id} attempt ${attempt}`
-        });
-        if (run.status !== 'SUCCEEDED') {
-          failure = { command_id: commandId, status: run.status, exit_code: run.exit_code, error_code: run.error_code };
-          break;
+      if (!failure) {
+        for (const commandId of task.command_ids) {
+          const run = await this.commands.run({
+            jobId, workspace, commandId, actor, reason: `verify ${task.id} attempt ${attempt}`
+          });
+          if (run.status !== 'SUCCEEDED') {
+            failure = { command_id: commandId, status: run.status, exit_code: run.exit_code, error_code: run.error_code };
+            break;
+          }
         }
       }
 

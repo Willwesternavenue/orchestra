@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { matchesAny, isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../domain/glob.js';
 import { assertSafeRelativePath, assertInsideRoot } from '../workspace/path-safety.js';
+import { loadCommandPolicy } from '../commands/command-policy.js';
 
 export const TOOL_DEFINITIONS = [
   {
@@ -142,6 +143,22 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
     case 'run_command': {
       if (typeof input.command_id !== 'string') return fail('run_command requires a string "command_id"');
       if (!ctx?.commands?.run) return fail('run_command is unavailable');
+      // plan-validator's V7 requires every plan command_id to be mutates_files:false,
+      // but CommandRunner itself only enforces `network`. Without this check, a
+      // builder's ad-hoc run_command could invoke a mutating policy command whose
+      // writes never pass write_file's scope check. If the policy can't be read, fall
+      // through to the existing behaviour (CommandRunner still enforces its own
+      // rules) rather than making an unreadable policy a hard error here.
+      try {
+        const policyPath = join(ctx?.workspace?.workspace_root ?? '', '.orchestrator/command-policy.snapshot.json');
+        const policy = loadCommandPolicy(policyPath);
+        const def = policy.commands?.[input.command_id];
+        if (def && def.mutates_files !== false) {
+          return fail(`run_command is not allowed for a mutating command_id: ${input.command_id}`);
+        }
+      } catch {
+        // policy unreadable — defer to CommandRunner's own enforcement below.
+      }
       let run;
       try {
         run = await ctx.commands.run({
@@ -160,7 +177,7 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
     }
     case 'finish': {
       if (typeof input.summary !== 'string') return fail('finish requires a string "summary"');
-      return { content: 'Acknowledged. The orchestrator will now verify the task.', isError: false, finished: true, summary: input.summary };
+      return { content: 'Acknowledged. The orchestrator will now verify the task.', isError: false, finished: true, summary: input.summary.slice(0, 500) };
     }
     default:
       return fail(`Unknown tool: ${toolUse?.name}`);
