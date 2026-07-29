@@ -11,6 +11,7 @@ import { executeTool, TOOL_DEFINITIONS } from '../src/builder/builder-tools.js';
 import { isForbiddenPath, DEFAULT_FORBIDDEN_GLOBS } from '../src/domain/glob.js';
 import { BuilderService } from '../src/builder/builder-service.js';
 import { BuildRunner } from '../src/execution-plane/build-runner.js';
+import { validatePlan } from '../src/planning/plan-validator.js';
 import { harness } from './m1.test.js';
 import { prepareReadyWorkspace } from './helpers.js';
 
@@ -499,4 +500,25 @@ test('M3-AT-009: fixture-backed tasks still run through applyFixture (no M1 regr
     assert.deepEqual(result.completed, ['TASK-001']);
     assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'COMMITTED');
   } finally { h.close(); }
+});
+
+test('M3-AT-010: greet demo assets form a valid plan against the demo template policy', () => {
+  const root = process.cwd();
+  const spec = JSON.parse(readFileSync(join(root, 'seed-cases/greet-demo/project_spec.json'), 'utf8'));
+  const policy = JSON.parse(readFileSync(join(root, 'templates/m1-fixture-sample/command-policy.json'), 'utf8'));
+  const plan = JSON.parse(readFileSync(join(root, 'seed-cases/greet-demo/fake-plan-script.json'), 'utf8'))[0].parsed;
+  const result = validatePlan(plan, { projectSpec: spec, commandPolicy: policy, targetCost: 1_000_000, maxTaskAttempts: 3 });
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+
+  const builderTurns = JSON.parse(readFileSync(join(root, 'seed-cases/greet-demo/fake-builder-script.json'), 'utf8'));
+  assert.ok(builderTurns.length >= 2);
+  assert.equal(builderTurns[builderTurns.length - 1].toolUses[0].name, 'finish');
+  // every scripted write must fall inside the plan task's allowed globs
+  const globs = plan.tasks[0].allowed_write_globs;
+  for (const turn of builderTurns) {
+    for (const tu of turn.toolUses ?? []) {
+      if (tu.name !== 'write_file') continue;
+      assert.ok(globs.some((g) => tu.input.path.startsWith(g.replace('/**', '/'))), `scripted write outside globs: ${tu.input.path}`);
+    }
+  }
 });

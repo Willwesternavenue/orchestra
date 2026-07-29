@@ -76,6 +76,8 @@ function help(): void {
   process.stdout.write(`  job:plan <job-id>\n`);
   process.stdout.write(`  m2:demo\n`);
   process.stdout.write(`  m2:smoke\n`);
+  process.stdout.write(`  m3:demo\n`);
+  process.stdout.write(`  m3:smoke\n`);
   process.stdout.write(`  statuses\n`);
   process.stdout.write(`  demo\n`);
 }
@@ -316,6 +318,69 @@ async function main(): Promise<void> {
           process.exit(2);
         }
         await runM2Smoke(app);
+        break;
+      }
+      case 'm3:demo': {
+        const { FakeProvider } = await import('./providers/fake-provider.js');
+        const { PlanningService } = await import('./planning/planning-service.js');
+        const { BuilderService } = await import('./builder/builder-service.js');
+        const { BuildRunner } = await import('./execution-plane/build-runner.js');
+        const requestPath = resolve(process.cwd(), 'examples/m3-build-request.json');
+        const job = app.jobs.createFromFile(requestPath, 'M3_DEMO');
+        app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'M3_DEMO', reason: 'demo' });
+        app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'M3_DEMO', reason: 'demo' });
+        await app.workspaces.prepare(job.id, 'M3_DEMO');
+
+        const planProvider = new FakeProvider({
+          project_root: app.config.project_root,
+          providers: { fake: { script_path: 'seed-cases/greet-demo/fake-plan-script.json' } }
+        });
+        const planning = new PlanningService({
+          store: app.store, config: app.config, jobs: app.jobs, tasks: app.tasks,
+          workspaces: app.workspaces, provider: planProvider
+        });
+        await planning.plan(job.id, 'M3_DEMO');
+
+        const builderProvider = new FakeProvider({
+          project_root: app.config.project_root,
+          providers: { fake: { script_path: 'seed-cases/greet-demo/fake-plan-script.json', builder_script_path: 'seed-cases/greet-demo/fake-builder-script.json' } }
+        });
+        const builder = new BuilderService({
+          store: app.store, config: app.config, jobs: app.jobs,
+          commands: app.commands, workspaces: app.workspaces, provider: builderProvider
+        });
+        const runner = new BuildRunner({
+          store: app.store, config: app.config, jobs: app.jobs, tasks: app.tasks,
+          checkpoints: app.checkpoints, commands: app.commands, workspaces: app.workspaces,
+          rollbacks: app.rollbacks, builder
+        });
+        const result = await runner.runJob(job.id, 'M3_DEMO');
+        output({
+          job: app.jobs.get(job.id),
+          completed: result.completed,
+          tasks: app.tasks.list(job.id),
+          checkpoints: app.store.listCheckpoints(job.id),
+          agent_runs: app.store.listAgentRuns(job.id),
+          event_types: app.jobs.events(job.id).map((e) => e.type)
+        });
+        break;
+      }
+      case 'm3:smoke': {
+        if (!process.env.ANTHROPIC_API_KEY) {
+          process.stderr.write('m3:smoke requires ANTHROPIC_API_KEY\n');
+          process.exit(2);
+        }
+        const { AnthropicAdapter } = await import('./providers/anthropic-adapter.js');
+        const { TOOL_DEFINITIONS } = await import('./builder/builder-tools.js');
+        const adapter = new AnthropicAdapter(app.config);
+        const turn = await adapter.converse({
+          role: 'BUILDER',
+          system: 'You are a build agent. Reply with a single finish tool call.',
+          messages: [{ role: 'user', content: 'Call finish with summary "smoke".' }],
+          tools: TOOL_DEFINITIONS,
+          maxOutputTokens: 256, timeoutSeconds: 60, metadata: { jobId: 'SMOKE' }
+        });
+        output({ model: turn.model, stop_reason: turn.stopReason, tool_uses: turn.toolUses.map((t) => t.name), usage: turn.usage });
         break;
       }
       case 'demo': {

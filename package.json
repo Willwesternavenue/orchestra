@@ -21,6 +21,9 @@
     "m2:demo": "npm run build --silent && node dist/src/cli.js m2:demo",
     "m2:verify": "npm test && npm run m2:demo",
     "m2:smoke": "npm run build --silent && node dist/src/cli.js m2:smoke",
+    "m3:demo": "npm run build --silent && node dist/src/cli.js m3:demo",
+    "m3:verify": "npm test && npm run m3:demo",
+    "m3:smoke": "npm run build --silent && node dist/src/cli.js m3:smoke",
     "serve": "npm run build --silent && node dist/src/cli.js serve"
   },
   "bin": {

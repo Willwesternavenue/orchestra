@@ -1,0 +1,11 @@
+{
+  "schema_version": "0.1",
+  "project": { "id": "PRJ-GREET-001", "name": "greet-demo", "summary": "Deterministic greet module used to demonstrate the Main Builder" },
+  "tech_stack": ["node"],
+  "features": [{ "id": "FEATURE-001", "title": "greet(name) returns a greeting", "priority": "CRITICAL" }],
+  "flows": [{ "id": "FLOW-001", "title": "call greet and assert the greeting" }],
+  "acceptance_tests": [
+    { "id": "GREET-AT-001", "requirement_ids": ["FEATURE-001"], "criticality": "CRITICAL", "description": "greet('World') returns 'Hello, World!'", "modifiable_after_build_start": false }
+  ],
+  "out_of_scope": ["i18n", "persistence"]
+}
