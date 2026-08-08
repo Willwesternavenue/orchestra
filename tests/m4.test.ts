@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { harness } from './m1.test.js';
 import { classifyFailure } from '../src/repair/error-classifier.js';
+import { computeFingerprint, normalizeMessage, extractStackFrames } from '../src/repair/fingerprint.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m4-')); }
 
@@ -88,4 +89,56 @@ test('M4-AT-001: classifyFailure maps failures to §15.1 classes deterministical
   const out = classifyFailure({ ...base, stderr: 'SyntaxError: Unexpected token }\n  at foo' });
   assert.match(out.message, /SyntaxError/);
   assert.ok(!out.message.includes('\n'), 'message must be a single line');
+});
+
+test('M4-AT-002: fingerprint strips volatile values (line numbers always)', () => {
+  const fp = (message, over = {}) => computeFingerprint({
+    errorClass: 'UNIT_TEST_FAILURE', commandId: 'verify_tests', message, ...over
+  });
+
+  // THE critical property: same bug, one line moved -> same fingerprint.
+  assert.equal(
+    fp("AssertionError: expected 'Hello' at /repo/src/greet.js:12:5"),
+    fp("AssertionError: expected 'Hello' at /repo/src/greet.js:47:9")
+  );
+  // timestamps, temp paths, ports, uuids, durations and token counts are absorbed
+  assert.equal(
+    fp('2026-07-29T10:00:00Z failed in /var/folders/ab/T/orch-1/repo on port 51234 (id 3f2504e0-4f89-11d3-9a0c-0305e82c3301) after 1234ms using 512 tokens'),
+    fp('2026-07-30T23:59:59Z failed in /var/folders/zz/T/orch-9/repo on port 8080 (id 7a1b2c3d-0000-1111-2222-333344445555) after 7ms using 99 tokens')
+  );
+  // genuinely different errors stay different
+  assert.notEqual(fp('AssertionError: expected Hello'), fp('AssertionError: expected Goodbye'));
+  assert.notEqual(
+    computeFingerprint({ errorClass: 'UNIT_TEST_FAILURE', commandId: 'verify_tests', message: 'x' }),
+    computeFingerprint({ errorClass: 'TYPE_ERROR', commandId: 'verify_tests', message: 'x' })
+  );
+  assert.notEqual(
+    computeFingerprint({ errorClass: 'UNIT_TEST_FAILURE', commandId: 'verify_tests', message: 'x' }),
+    computeFingerprint({ errorClass: 'UNIT_TEST_FAILURE', commandId: 'lint', message: 'x' })
+  );
+  // failing test id and route participate
+  assert.notEqual(
+    computeFingerprint({ errorClass: 'UNIT_TEST_FAILURE', commandId: 'verify_tests', message: 'x', failingTestId: 'greet' }),
+    computeFingerprint({ errorClass: 'UNIT_TEST_FAILURE', commandId: 'verify_tests', message: 'x', failingTestId: 'farewell' })
+  );
+  // fingerprints are stable hex digests
+  assert.match(fp('anything'), /^[0-9a-f]{64}$/);
+});
+
+test('M4-AT-002b: normalizeMessage and extractStackFrames drop positions', () => {
+  assert.equal(
+    normalizeMessage('failed at line 12, column 5'),
+    normalizeMessage('failed at line 900, column 1')
+  );
+  const frames = extractStackFrames([
+    'AssertionError: nope',
+    '    at greet (/repo/src/greet.js:12:5)',
+    '    at Object.<anonymous> (/repo/tests/greet.test.js:7:1)',
+    '    at run (node:internal/test_runner:22:9)'
+  ].join('\n'));
+  assert.ok(frames.length >= 2);
+  for (const frame of frames) {
+    assert.ok(!/:\d+/.test(frame), `frame must not carry line/column: ${frame}`);
+  }
+  assert.match(frames[0], /greet/);
 });
