@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { harness } from './m1.test.js';
 import { classifyFailure } from '../src/repair/error-classifier.js';
 import { computeFingerprint, normalizeMessage, extractStackFrames } from '../src/repair/fingerprint.js';
+import { CostLedger } from '../src/cost/cost-ledger.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m4-')); }
 
@@ -141,4 +142,58 @@ test('M4-AT-002b: normalizeMessage and extractStackFrames drop positions', () =>
     assert.ok(!/:\d+/.test(frame), `frame must not carry line/column: ${frame}`);
   }
   assert.match(frames[0], /greet/);
+});
+
+function ledgerHarness(costPolicy = { target_jpy: 100, warning_jpy: 150, hard_limit_jpy: 200 }) {
+  const h = harness();
+  const job = h.app.jobs.create(h.request({ cost_policy: costPolicy }));
+  const ledger = new CostLedger({ store: h.app.store, config: h.app.config, jobs: h.app.jobs });
+  return { h, job, ledger };
+}
+const USAGE = { input_tokens: 1000000, output_tokens: 0, cache_read_tokens: 0 };  // 3 USD at sonnet pricing
+
+test('M4-AT-007: record writes a cost_event, updates jobs.actual_cost and uses the job-fixed fx rate', () => {
+  const { h, job, ledger } = ledgerHarness();
+  try {
+    const out = ledger.record({ jobId: job.id, taskId: 'TASK-001', agentRole: 'BUILDER', provider: 'fake', model: 'claude-sonnet-5', usage: USAGE, attempt: 1 });
+    const events = h.app.store.listCostEvents(job.id);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].agent_role, 'BUILDER');
+    assert.equal(events[0].fx_rate_to_jpy, h.app.jobs.get(job.id).fx_rate_to_jpy);
+    assert.equal(events[0].fx_rate_source, h.app.jobs.get(job.id).fx_rate_source);
+    assert.ok(events[0].total_cost_jpy > 0);
+    assert.equal(h.app.jobs.get(job.id).actual_cost, out.total_jpy);
+  } finally { h.close(); }
+});
+
+test('M4-AT-007b: an unpriced model records zero cost but is not silent', () => {
+  const { h, job, ledger } = ledgerHarness();
+  try {
+    ledger.record({ jobId: job.id, agentRole: 'BUILDER', provider: 'fake', model: 'model-not-in-pricing', usage: USAGE });
+    assert.equal(h.app.store.sumCostJpy(job.id), 0);
+    assert.ok(h.app.jobs.events(job.id).map((e) => e.type).includes('COST_MODEL_UNPRICED'));
+  } finally { h.close(); }
+});
+
+test('M4-AT-008: warning flips cost_mode without changing job status', () => {
+  const { h, job, ledger } = ledgerHarness();
+  try {
+    const before = h.app.jobs.get(job.id).status;
+    ledger.record({ jobId: job.id, agentRole: 'PLANNING', provider: 'fake', model: 'claude-sonnet-5', usage: USAGE });
+    const after = h.app.jobs.get(job.id);
+    assert.equal(after.cost_mode, 'WARNING');
+    assert.equal(after.status, before, 'warning must not change the job status');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(types.includes('COST_WARNING'));
+    assert.ok(types.includes('COST_HARD_LIMIT_REACHED'));
+  } finally { h.close(); }
+});
+
+test('M4-AT-009: assertCanSpend throws COST_LIMIT once the hard limit is passed', () => {
+  const { h, job, ledger } = ledgerHarness();
+  try {
+    ledger.assertCanSpend(job.id);
+    ledger.record({ jobId: job.id, agentRole: 'BUILDER', provider: 'fake', model: 'claude-sonnet-5', usage: USAGE });
+    assert.throws(() => ledger.assertCanSpend(job.id), (e) => e.code === 'COST_LIMIT');
+  } finally { h.close(); }
 });

@@ -47,24 +47,46 @@
     "default_timeout_seconds": 120,
     "termination_grace_seconds": 5,
     "max_log_bytes": 10485760,
-    "allowed_executables": ["git", "node", "npm", "npx"]
+    "allowed_executables": [
+      "git",
+      "node",
+      "npm",
+      "npx"
+    ]
   },
-  "builder": { "max_turns": 12, "max_read_bytes": 65536 },
+  "builder": {
+    "max_turns": 12,
+    "max_read_bytes": 65536
+  },
   "providers": {
     "default": "fake",
     "anthropic": {
       "base_url": "https://api.anthropic.com",
-      "model_by_role": { "PLANNING": "claude-sonnet-5", "BUILDER": "claude-sonnet-5" },
+      "model_by_role": {
+        "PLANNING": "claude-sonnet-5",
+        "BUILDER": "claude-sonnet-5",
+        "REPAIR": "claude-sonnet-5"
+      },
       "max_output_tokens": 8192,
       "timeout_seconds": 120,
       "max_retries": 1
     },
     "fake": {
       "script_path": "seed-cases/inquiry-organizer/fake-plan-script.json",
-      "builder_script_path": "seed-cases/greet-demo/fake-builder-script.json"
+      "builder_script_path": "seed-cases/greet-demo/fake-builder-script.json",
+      "repair_script_path": "seed-cases/greet-demo/fake-repair-script.json"
     },
     "pricing": {
-      "claude-sonnet-5": { "input_usd_per_mtok": 3.0, "output_usd_per_mtok": 15.0, "cache_read_usd_per_mtok": 0.3 }
+      "claude-sonnet-5": {
+        "input_usd_per_mtok": 3.0,
+        "output_usd_per_mtok": 15.0,
+        "cache_read_usd_per_mtok": 0.3
+      }
     }
+  },
+  "repair": {
+    "max_changed_files": 5,
+    "log_excerpt_bytes": 4000,
+    "diff_excerpt_bytes": 8000
   }
 }

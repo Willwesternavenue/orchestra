@@ -40,7 +40,26 @@ export function harness() {
       termination_grace_seconds: 5,
       max_log_bytes: 10485760,
       allowed_executables: ['git', 'node', 'npm', 'npx']
-    }
+    },
+    // Mirror config/default.json so cost accounting is exercised the same way in tests
+    // as in production: an unpriced model records 0 JPY, which would silently defeat
+    // every cost-limit assertion if the harness omitted the pricing table.
+    providers: {
+      default: 'fake',
+      anthropic: {
+        base_url: 'https://api.anthropic.com',
+        model_by_role: { PLANNING: 'claude-sonnet-5', BUILDER: 'claude-sonnet-5', REPAIR: 'claude-sonnet-5' },
+        max_output_tokens: 8192,
+        timeout_seconds: 120,
+        max_retries: 1
+      },
+      fake: { script_path: 'seed-cases/greet-demo/fake-plan-script.json' },
+      pricing: {
+        'claude-sonnet-5': { input_usd_per_mtok: 3.0, output_usd_per_mtok: 15.0, cache_read_usd_per_mtok: 0.3 }
+      }
+    },
+    builder: { max_turns: 12, max_read_bytes: 65536 },
+    repair: { max_changed_files: 5, log_excerpt_bytes: 4000, diff_excerpt_bytes: 8000 }
   }, null, 2));
 
   // M1 サンプルテンプレート(パッケージ形式で生成)
