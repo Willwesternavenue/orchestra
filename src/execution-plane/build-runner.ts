@@ -70,6 +70,20 @@ export class BuildRunner {
     return { errorClass: classified.errorClass, fingerprint, message: classified.message, logExcerpt: `${stderr}\n${stdout}`.slice(0, this.config.repair?.log_excerpt_bytes ?? 4000) };
   }
 
+  // §5: タスク単位のコスト・ロールアップ。COMMITTED と escalate(終端)の両方で
+  // planned(見積) と actual(実費) の差分を TASK_COST_RECORDED として残す。
+  private recordTaskCost(jobId: string, task: any, attempt: number, actor: string): void {
+    const taskCost = this.store.listCostEvents(jobId)
+      .filter((e: any) => e.task_id === task.id)
+      .reduce((sum: number, e: any) => sum + Number(e.total_cost_jpy ?? 0), 0);
+    const planned = Number(task.cost_budget ?? 0);
+    this.store.insertEvent({
+      id: `EVT-${randomUUID()}`, job_id: jobId, task_id: task.id,
+      type: 'TASK_COST_RECORDED', actor, timestamp: new Date().toISOString(),
+      metadata: { planned_cost_jpy: planned, actual_cost_jpy: taskCost, variance_jpy: taskCost - planned, attempts: attempt }
+    });
+  }
+
   async runJob(jobId: string, actor = 'RUNNER'): Promise<any> {
     const workspace = this.workspaces.get(jobId);
     const workspacePath = workspace.repository_path;
@@ -165,6 +179,7 @@ export class BuildRunner {
           });
         }
         this.jobs.transition(jobId, 'COST_LIMIT_REACHED', { actor, reason: 'cost hard limit reached' });
+        this.recordTaskCost(jobId, task, attempt, actor);
         escalated = task.id;
         break;
       }
@@ -189,6 +204,7 @@ export class BuildRunner {
         try {
           await this.checkpoints.commitTask(jobId, task.id, actor);
           this.jobs.transition(jobId, 'TASK_COMMITTED', { actor, reason: `${task.id} committed` });
+          this.recordTaskCost(jobId, task, attempt, actor);
           completed.push(task.id);
           continue;
         } catch (error) {
@@ -240,6 +256,7 @@ export class BuildRunner {
         this.jobs.transition(jobId, 'HUMAN_INTERVENTION_REQUIRED', {
           actor, reason: `${task.id}: same failure fingerprint recurred`
         });
+        this.recordTaskCost(jobId, task, attempt, actor);
         escalated = task.id;
         break;
       }
@@ -266,6 +283,7 @@ export class BuildRunner {
       this.jobs.transition(jobId, 'HUMAN_INTERVENTION_REQUIRED', {
         actor, reason: `${task.id} failed ${attempt} attempts`
       });
+      this.recordTaskCost(jobId, task, attempt, actor);
       escalated = task.id;
       break;
     }

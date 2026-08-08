@@ -1,0 +1,16 @@
+[
+  {
+    "text": "Hypothesis: greet returns 'Goodbye' but the test expects 'Hello'. Fixing the returned greeting only.",
+    "toolUses": [
+      { "name": "write_file", "input": { "path": "src/greet.js", "content": "export function greet(name) {\n  return `Hello, ${name}!`;\n}\n" } }
+    ],
+    "usage": { "input_tokens": 1500, "output_tokens": 300, "cache_read_tokens": 0 },
+    "model": "claude-sonnet-5"
+  },
+  {
+    "text": null,
+    "toolUses": [{ "name": "finish", "input": { "summary": "greeting corrected to Hello" } }],
+    "usage": { "input_tokens": 200, "output_tokens": 30, "cache_read_tokens": 0 },
+    "model": "claude-sonnet-5"
+  }
+]

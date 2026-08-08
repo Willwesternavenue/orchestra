@@ -13,6 +13,7 @@ import { FakeProvider } from '../src/providers/fake-provider.js';
 import { executeTool } from '../src/builder/builder-tools.js';
 import { prepareReadyWorkspace } from './helpers.js';
 import { BuildRunner } from '../src/execution-plane/build-runner.js';
+import { startServer } from '../src/api/server.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m4-')); }
 
@@ -370,4 +371,44 @@ test('M4-AT-011: hitting the hard limit settles the job at COST_LIMIT_REACHED', 
     // the workspace is left clean by the existing rollback
     assert.equal(h.app.git.statusPorcelain(ws.repository_path).length, 0);
   } finally { h.close(); }
+});
+
+test('M4 API: cost_events and failures are exposed behind the token gate', async () => {
+  const h = harness();
+  let server = null;
+  try {
+    const job = h.app.jobs.create(h.request());
+    const started = await startServer(h.app, 0);
+    server = started.server;
+    const base = `http://127.0.0.1:${server.address().port}/internal/orchestrator`;
+    const headers = { 'x-orch-token': started.token };
+
+    assert.equal((await fetch(`${base}/jobs/${job.id}/cost_events`)).status, 401);
+    assert.equal((await fetch(`${base}/jobs/${job.id}/failures`)).status, 401);
+    const costs = await fetch(`${base}/jobs/${job.id}/cost_events`, { headers });
+    assert.equal(costs.status, 200);
+    assert.ok(Array.isArray(await costs.json()));
+    const failures = await fetch(`${base}/jobs/${job.id}/failures`, { headers });
+    assert.equal(failures.status, 200);
+    assert.ok(Array.isArray(await failures.json()));
+  } finally { if (server) server.close(); h.close(); }
+});
+
+test('M4 demo assets: the broken/repair scripts drive fault injection and its fix', () => {
+  const root = process.cwd();
+  const broken = JSON.parse(readFileSync(join(root, 'seed-cases/greet-demo/fake-builder-broken-script.json'), 'utf8'));
+  const repair = JSON.parse(readFileSync(join(root, 'seed-cases/greet-demo/fake-repair-script.json'), 'utf8'));
+  const writes = (turns) => turns.flatMap((t) => (t.toolUses ?? []).filter((u) => u.name === 'write_file'));
+
+  const brokenGreet = writes(broken).find((w) => w.input.path === 'src/greet.js');
+  assert.ok(brokenGreet, 'the broken script must write src/greet.js');
+  assert.ok(!brokenGreet.input.content.includes('Hello,'), 'the injected fault must make the greet test fail');
+  const repairGreet = writes(repair).find((w) => w.input.path === 'src/greet.js');
+  assert.ok(repairGreet && repairGreet.input.content.includes('Hello,'), 'the repair must restore the correct greeting');
+  assert.equal(broken[broken.length - 1].toolUses[0].name, 'finish');
+  assert.equal(repair[repair.length - 1].toolUses[0].name, 'finish');
+  // every scripted write stays inside the demo task's globs
+  for (const w of [...writes(broken), ...writes(repair)]) {
+    assert.ok(/^(src|tests)\//.test(w.input.path), `scripted write outside globs: ${w.input.path}`);
+  }
 });

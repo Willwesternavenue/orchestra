@@ -78,6 +78,8 @@ function help(): void {
   process.stdout.write(`  m2:smoke\n`);
   process.stdout.write(`  m3:demo\n`);
   process.stdout.write(`  m3:smoke\n`);
+  process.stdout.write(`  m4:demo:repair\n`);
+  process.stdout.write(`  m4:demo:cost\n`);
   process.stdout.write(`  statuses\n`);
   process.stdout.write(`  demo\n`);
 }
@@ -381,6 +383,124 @@ async function main(): Promise<void> {
           maxOutputTokens: 256, timeoutSeconds: 60, metadata: { jobId: 'SMOKE' }
         });
         output({ model: turn.model, stop_reason: turn.stopReason, tool_uses: turn.toolUses.map((t) => t.name), usage: turn.usage });
+        break;
+      }
+      case 'm4:demo:repair': {
+        const { FakeProvider } = await import('./providers/fake-provider.js');
+        const { PlanningService } = await import('./planning/planning-service.js');
+        const { BuilderService } = await import('./builder/builder-service.js');
+        const { BuildRunner } = await import('./execution-plane/build-runner.js');
+        const { mkdirSync, writeFileSync: wf } = await import('node:fs');
+        const requestPath = resolve(process.cwd(), 'examples/m3-build-request.json');
+        const job = app.jobs.createFromFile(requestPath, 'M4_DEMO_REPAIR');
+        app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'M4_DEMO_REPAIR', reason: 'demo' });
+        app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'M4_DEMO_REPAIR', reason: 'demo' });
+        await app.workspaces.prepare(job.id, 'M4_DEMO_REPAIR');
+
+        const planProvider = new FakeProvider({
+          project_root: app.config.project_root,
+          providers: { fake: { script_path: 'seed-cases/greet-demo/fake-plan-script.json' } }
+        });
+        const planning = new PlanningService({
+          store: app.store, config: app.config, jobs: app.jobs, tasks: app.tasks,
+          workspaces: app.workspaces, provider: planProvider
+        });
+        await planning.plan(job.id, 'M4_DEMO_REPAIR');
+
+        // A single FakeProvider replays exactly one script, so the fault-injection
+        // (attempt 1) and its repair (attempt 2) are merged into one temp script under
+        // the orchestrator home before the provider is constructed.
+        const brokenTurns = JSON.parse(readFileSync(resolve(process.cwd(), 'seed-cases/greet-demo/fake-builder-broken-script.json'), 'utf8'));
+        const repairTurns = JSON.parse(readFileSync(resolve(process.cwd(), 'seed-cases/greet-demo/fake-repair-script.json'), 'utf8'));
+        const mergedDir = join(app.config.storage.home_path, 'tmp');
+        mkdirSync(mergedDir, { recursive: true });
+        const mergedPath = join(mergedDir, 'm4-demo-turns.json');
+        wf(mergedPath, JSON.stringify([...brokenTurns, ...repairTurns]));
+
+        const builderProvider = new FakeProvider({
+          project_root: app.config.project_root,
+          providers: { fake: { script_path: 'seed-cases/greet-demo/fake-plan-script.json', builder_script_path: mergedPath } }
+        });
+        const builder = new BuilderService({
+          store: app.store, config: app.config, jobs: app.jobs,
+          commands: app.commands, workspaces: app.workspaces, provider: builderProvider
+        });
+        const runner = new BuildRunner({
+          store: app.store, config: app.config, jobs: app.jobs, tasks: app.tasks,
+          checkpoints: app.checkpoints, commands: app.commands, workspaces: app.workspaces,
+          rollbacks: app.rollbacks, builder
+        });
+        const result = await runner.runJob(job.id, 'M4_DEMO_REPAIR');
+        output({
+          job: app.jobs.get(job.id),
+          completed: result.completed,
+          tasks: app.tasks.list(job.id),
+          failures: app.store.listTaskFailures(job.id),
+          // scoped to the demo task: excludes the PLANNING run (task_id null) so the
+          // printed roles are exactly the fault-injection-repaired proof (BUILDER, REPAIR)
+          agent_runs: app.store.listAgentRuns(job.id).filter((r) => r.task_id === 'TASK-001')
+        });
+        break;
+      }
+      case 'm4:demo:cost': {
+        const { FakeProvider } = await import('./providers/fake-provider.js');
+        const { PlanningService } = await import('./planning/planning-service.js');
+        const { BuilderService } = await import('./builder/builder-service.js');
+        const { BuildRunner } = await import('./execution-plane/build-runner.js');
+        const { mkdirSync, writeFileSync: wf } = await import('node:fs');
+        const requestPath = resolve(process.cwd(), 'examples/m4-cost-build-request.json');
+        const job = app.jobs.createFromFile(requestPath, 'M4_DEMO_COST');
+        app.jobs.transition(job.id, 'INPUT_VALIDATING', { actor: 'M4_DEMO_COST', reason: 'demo' });
+        app.jobs.transition(job.id, 'WORKSPACE_PREPARING', { actor: 'M4_DEMO_COST', reason: 'demo' });
+        await app.workspaces.prepare(job.id, 'M4_DEMO_COST');
+
+        const planProvider = new FakeProvider({
+          project_root: app.config.project_root,
+          providers: { fake: { script_path: 'seed-cases/greet-demo/fake-plan-script.json' } }
+        });
+        const planning = new PlanningService({
+          store: app.store, config: app.config, jobs: app.jobs, tasks: app.tasks,
+          workspaces: app.workspaces, provider: planProvider
+        });
+        await planning.plan(job.id, 'M4_DEMO_COST');
+
+        // The first builder turn declares a priced (claude-sonnet-5) usage large enough
+        // that a single cost_event blows straight past the job's tiny hard limit.
+        const costDir = join(app.config.storage.home_path, 'tmp');
+        mkdirSync(costDir, { recursive: true });
+        const costScriptPath = join(costDir, 'm4-demo-cost-turns.json');
+        wf(costScriptPath, JSON.stringify([
+          {
+            text: null,
+            toolUses: [{ name: 'write_file', input: { path: 'src/greet.js', content: 'export function greet(name) {\n  return `Hello, ${name}!`;\n}\n' } }],
+            model: 'claude-sonnet-5',
+            // Job's cost_policy (examples/m4-cost-build-request.json) sets hard_limit_jpy
+            // to 700; 2,000,000 input tokens on claude-sonnet-5 prices to ~960 JPY, so this
+            // single turn blows past the limit with a comfortable margin.
+            usage: { input_tokens: 2000000, output_tokens: 0, cache_read_tokens: 0 }
+          },
+          { text: null, toolUses: [{ name: 'finish', input: { summary: 'greet implemented' } }] }
+        ]));
+
+        const builderProvider = new FakeProvider({
+          project_root: app.config.project_root,
+          providers: { fake: { script_path: 'seed-cases/greet-demo/fake-plan-script.json', builder_script_path: costScriptPath } }
+        });
+        const builder = new BuilderService({
+          store: app.store, config: app.config, jobs: app.jobs,
+          commands: app.commands, workspaces: app.workspaces, provider: builderProvider, costs: app.costs
+        });
+        const runner = new BuildRunner({
+          store: app.store, config: app.config, jobs: app.jobs, tasks: app.tasks,
+          checkpoints: app.checkpoints, commands: app.commands, workspaces: app.workspaces,
+          rollbacks: app.rollbacks, builder, costs: app.costs
+        });
+        await runner.runJob(job.id, 'M4_DEMO_COST');
+        output({
+          job: app.jobs.get(job.id),
+          cost_events: app.store.listCostEvents(job.id),
+          total_jpy: app.store.sumCostJpy(job.id)
+        });
         break;
       }
       case 'demo': {
