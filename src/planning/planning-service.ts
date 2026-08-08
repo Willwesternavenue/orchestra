@@ -50,7 +50,19 @@ export class PlanningService {
     for (let attempt = 0; attempt <= limit; attempt++) {
       const system = this.renderSystem();
       const user = this.render(promptTemplate, { projectSpec, commandPolicy, job, feedback });
-      const result = await this.callProvider(provider, job, { role: 'PLANNING', system, user, outputSchema });
+      let result;
+      try {
+        result = await this.callProvider(provider, job, { role: 'PLANNING', system, user, outputSchema });
+      } catch (error: any) {
+        if (error?.code === 'COST_LIMIT') {
+          // §17.5: ハードリミット到達は終端。retry も PLAN_REJECTED への
+          // フォールスルーもしない — 他の終端パス(HUMAN_INTERVENTION 等)と
+          // 同様、即座に COST_LIMIT_REACHED へ遷移して抜ける。
+          this.jobs.transition(jobId, 'COST_LIMIT_REACHED', { actor, reason: 'cost hard limit reached during planning' });
+          return { plan: null, tasks: [], rejected: true, costLimitReached: true };
+        }
+        throw error;
+      }
 
       const validation = validatePlan(result.parsed, {
         projectSpec,
@@ -88,11 +100,14 @@ export class PlanningService {
   }
 
   private async callProvider(provider: any, job: any, req: any): Promise<any> {
+    // §17.5: 新規 AI 呼出しの直前に判定する。try の外で行う: COST_LIMIT は
+    // provider の失敗ではなく終端条件であり、下の catch(provider error として
+    // AGENT_RUN_FAILED を記録して CLOCK_STOPPED にする経路)に飲み込ませては
+    // ならない。COST_LIMIT はそのまま呼出し元(plan())まで伝播させる。
+    if (this.costs) this.costs.assertCanSpend(job.id);
     const startedAt = new Date().toISOString();
     let result;
     try {
-      // §17.5: 新規 AI 呼出しの直前に判定する。
-      if (this.costs) this.costs.assertCanSpend(job.id);
       result = await provider.generate({
         role: req.role, system: req.system, user: req.user, outputSchema: req.outputSchema,
         maxOutputTokens: this.config.providers?.anthropic?.max_output_tokens ?? 8192,

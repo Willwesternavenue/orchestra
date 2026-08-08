@@ -11,8 +11,9 @@ import { CostLedger } from '../src/cost/cost-ledger.js';
 import { BuilderService } from '../src/builder/builder-service.js';
 import { FakeProvider } from '../src/providers/fake-provider.js';
 import { executeTool } from '../src/builder/builder-tools.js';
-import { prepareReadyWorkspace } from './helpers.js';
+import { prepareReadyWorkspace, copySeedPlanningInputs, prepareSeedPlanningWorkspace } from './helpers.js';
 import { BuildRunner } from '../src/execution-plane/build-runner.js';
+import { PlanningService } from '../src/planning/planning-service.js';
 import { startServer } from '../src/api/server.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m4-')); }
@@ -107,6 +108,19 @@ test('M4-AT-002: fingerprint strips volatile values (line numbers always)', () =
   assert.equal(
     fp("AssertionError: expected 'Hello' at /repo/src/greet.js:12:5"),
     fp("AssertionError: expected 'Hello' at /repo/src/greet.js:47:9")
+  );
+  // the 999 -> 1000 digit-width boundary must not leak through as a "port": the
+  // position-stripping rules run before the port rule now, so both a 3-digit and
+  // a 4-digit line number are removed outright, not reinterpreted as ":<PORT>".
+  assert.equal(
+    fp('at /repo/src/greet.js:999:5'),
+    fp('at /repo/src/greet.js:1000:5')
+  );
+  // a genuine host:port is still normalized away: two different real ports on an
+  // otherwise-identical message must still collapse to the same fingerprint.
+  assert.equal(
+    fp('failed to connect to http://localhost:51234/x'),
+    fp('failed to connect to http://localhost:8080/x')
   );
   // timestamps, temp paths, ports, uuids, durations and token counts are absorbed
   assert.equal(
@@ -292,10 +306,13 @@ test('M4-AT-010: fault injection is repaired — broken build, classified failur
     const job = h.app.jobs.create(h.request());
     await prepareReadyWorkspace(h, job.id);
     await planTask(h, job.id);
+    const costs = new CostLedger({ store: h.app.store, config: h.app.config, jobs: h.app.jobs });
 
     // Turn 1-2: builder writes a WRONG greet (test will fail). Turn 3-4: repair fixes it.
+    // The first turn carries a priced model/usage so this task actually accrues
+    // cost_events (§5.4: tasks.actual_cost must reflect them once committed).
     const provider = repairProvider(h.root, [
-      { text: null, toolUses: [
+      { text: null, model: 'claude-sonnet-5', usage: { input_tokens: 1000, output_tokens: 0, cache_read_tokens: 0 }, toolUses: [
         { name: 'write_file', input: { path: 'src/greet.js', content: GREET_BROKEN } },
         { name: 'write_file', input: { path: 'tests/greet.test.js', content: GREET_TEST } }
       ] },
@@ -306,7 +323,7 @@ test('M4-AT-010: fault injection is repaired — broken build, classified failur
       { text: null, toolUses: [{ name: 'finish', input: { summary: 'fixed the greeting' } }] }
     ]);
 
-    const result = await m4Runner(h, provider).runJob(job.id, 'TEST');
+    const result = await m4Runner(h, provider, costs).runJob(job.id, 'TEST');
     assert.deepEqual(result.completed, ['TASK-001']);
     assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'COMMITTED');
 
@@ -317,6 +334,14 @@ test('M4-AT-010: fault injection is repaired — broken build, classified failur
     const roles = h.app.store.listAgentRuns(job.id).map((r) => r.role);
     assert.deepEqual(roles, ['BUILDER', 'REPAIR'], 'attempt 2 must run as a repair');
     assert.ok(h.app.jobs.events(job.id).map((e) => e.type).includes('TASK_FAILURE_CLASSIFIED'));
+
+    // §5.4: tasks.actual_cost must be persisted, not just emitted as an event.
+    const committedTask = h.app.tasks.get(job.id, 'TASK-001');
+    const summedTaskCost = h.app.store.listCostEvents(job.id)
+      .filter((e) => e.task_id === 'TASK-001')
+      .reduce((sum, e) => sum + Number(e.total_cost_jpy ?? 0), 0);
+    assert.ok(summedTaskCost > 0, 'the priced turn must have accrued real cost');
+    assert.equal(committedTask.actual_cost, summedTaskCost);
   } finally { h.close(); }
 });
 
@@ -347,6 +372,41 @@ test('M4-AT-006: the same fingerprint recurring stops the loop instead of retryi
   } finally { h.close(); }
 });
 
+test('M4-AT-013: a builder provider error classifies and fingerprints from the real error, not a stale command log', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    await planTask(h, job.id, { max_attempts: 3 });
+
+    // Empty builder script: every builder.build() call throws MODEL_PROVIDER_ERROR
+    // before the task ever runs its own verify_tests command. Each failed attempt
+    // is followed by a rollback whose smoke command (verify_tests, against the
+    // clean baseline) DOES run and DOES succeed — so "the job's last command run"
+    // changes between attempt 1 and attempt 2 even though the two provider errors
+    // are identical. The old recordFailure read that unrelated, changing log for
+    // its message; the fix must use the failure's own message instead.
+    const provider = repairProvider(h.root, []);
+
+    const result = await m4Runner(h, provider).runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, []);
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    const intervention = h.app.store.latestOpenIntervention(job.id);
+    assert.equal(intervention.reason, 'SAME_FINGERPRINT_RECURRED', 'recurrence-stop must fire on the <builder> path');
+
+    const failures = h.app.store.listTaskFailures(job.id, 'TASK-001');
+    assert.equal(failures.length, 2, 'stopped at the fingerprint limit (2), not after burning all 3 attempts');
+    assert.equal(failures[0].error_class, 'MODEL_PROVIDER_ERROR');
+    assert.equal(failures[1].error_class, 'MODEL_PROVIDER_ERROR');
+    assert.equal(failures[0].command_id, '<builder>');
+    assert.match(failures[0].message, /fake builder script exhausted/, 'the message must be the real provider error');
+    assert.equal(
+      failures[0].fingerprint, failures[1].fingerprint,
+      'two identical provider errors must fingerprint identically even though a rollback smoke command ran in between'
+    );
+  } finally { h.close(); }
+});
+
 test('M4-AT-011: hitting the hard limit settles the job at COST_LIMIT_REACHED', async () => {
   const h = harness();
   try {
@@ -370,6 +430,38 @@ test('M4-AT-011: hitting the hard limit settles the job at COST_LIMIT_REACHED', 
     assert.ok(h.app.store.sumCostJpy(job.id) > 0, 'cost incurred before the stop is still recorded');
     // the workspace is left clean by the existing rollback
     assert.equal(h.app.git.statusPorcelain(ws.repository_path).length, 0);
+  } finally { h.close(); }
+});
+
+test('M4-AT-014: a COST_LIMIT during planning settles the job at COST_LIMIT_REACHED, not CLOCK_STOPPED', async () => {
+  const h = harness();
+  try {
+    const specPath = copySeedPlanningInputs(h);
+    const job = h.app.jobs.create(h.request({
+      template_id: 'inquiry-organizer', source_spec_path: specPath,
+      cost_policy: { target_jpy: 1, warning_jpy: 2, hard_limit_jpy: 3 }
+    }));
+    await prepareSeedPlanningWorkspace(h, job.id);
+    const costs = new CostLedger({ store: h.app.store, config: h.app.config, jobs: h.app.jobs });
+    // Blow past the hard limit before plan() ever gets to call the provider.
+    costs.record({ jobId: job.id, agentRole: 'PLANNING', provider: 'fake', model: 'claude-sonnet-5', usage: USAGE });
+    assert.ok(h.app.store.sumCostJpy(job.id) >= 3);
+
+    const validEntry = JSON.parse(readFileSync(join(process.cwd(), 'seed-cases/inquiry-organizer/fake-plan-script.json'), 'utf8'))[0];
+    writeFileSync(join(h.root, 'fake-plan-script.json'), JSON.stringify([validEntry]));
+    const provider = new FakeProvider({ project_root: h.root, providers: { fake: { script_path: 'fake-plan-script.json' } } });
+    const planning = new PlanningService({
+      store: h.app.store, config: h.app.config, jobs: h.app.jobs,
+      tasks: h.app.tasks, workspaces: h.app.workspaces, provider, costs
+    });
+
+    const result = await planning.plan(job.id, 'TEST');
+    assert.equal(h.app.jobs.get(job.id).status, 'COST_LIMIT_REACHED');
+    assert.equal(result.costLimitReached, true);
+    assert.equal(h.app.store.listAgentRuns(job.id).length, 0, 'the provider must never have been called');
+    const types = h.app.jobs.events(job.id).map((e) => e.type);
+    assert.ok(!types.includes('AGENT_RUN_FAILED'), 'a hard cost limit is not a provider error');
+    assert.ok(types.includes('COST_LIMIT_REACHED'));
   } finally { h.close(); }
 });
 

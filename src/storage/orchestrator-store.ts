@@ -528,7 +528,7 @@ export class OrchestratorStore {
   }
 
   listCommandRuns(jobId: string): any[] {
-    return this.db.prepare('SELECT * FROM command_runs WHERE job_id = ? ORDER BY started_at ASC').all(jobId).map(mapCommandRun);
+    return this.db.prepare('SELECT * FROM command_runs WHERE job_id = ? ORDER BY started_at ASC, rowid ASC').all(jobId).map(mapCommandRun);
   }
 
   insertAgentRun(row: any, event?: any): any {
@@ -609,6 +609,15 @@ export class OrchestratorStore {
       .run(actualCost, costMode, new Date().toISOString(), jobId);
     if (Number(result.changes) !== 1) throw new Error(`Job not found: ${jobId}`);
     return this.getJob(jobId);
+  }
+
+  // §5.4: タスク単位の実費を tasks.actual_cost に反映する。recordTaskCost が
+  // cost_events を合計するたびに呼ぶ(TASK_COST_RECORDED イベントとは別の永続化)。
+  updateTaskCost(jobId: string, taskId: string, actualCost: number): any {
+    const result = this.db.prepare('UPDATE tasks SET actual_cost = ?, updated_at = ? WHERE job_id = ? AND id = ?')
+      .run(actualCost, new Date().toISOString(), jobId, taskId);
+    if (Number(result.changes) !== 1) throw new Error(`Task not found: ${jobId}/${taskId}`);
+    return this.getTask(jobId, taskId);
   }
 
   countRunningCommands(jobId: string): number {

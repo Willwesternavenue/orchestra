@@ -12,14 +12,16 @@ export function normalizeMessage(raw: string): string {
   text = text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<ID>');
   text = text.replace(/\b[0-9a-f]{16,}\b/gi, '<ID>');
   text = text.replace(/(\/var\/folders\/|\/tmp\/|\/private\/var\/folders\/)[^\s'")]*/g, '<TMP>');
+  // 位置情報は港(ポート)ルールより先に落とす(パス:行:列 と "line 12, column 5" の両方)。
+  // 逆順だと 4〜5 桁の行番号(例 :1000:5)が先にポート表記として食われてしまい、
+  // 3 桁の行番号(:999:5)とは別物になって指紋が壊れる(§15.2 の必須不変条件)。
+  text = text.replace(/:\d+:\d+/g, '');
+  text = text.replace(/\bline\s+\d+(\s*,\s*column\s+\d+)?/gi, 'line');
+  text = text.replace(/:\d+\b/g, '');
   text = text.replace(/\bport\s*[:=]?\s*\d{2,5}\b/gi, 'port <PORT>');
   text = text.replace(/:\d{4,5}\b/g, ':<PORT>');
   text = text.replace(/\b\d+(\.\d+)?\s*(ms|s|seconds|sec)\b/gi, '<N>');
   text = text.replace(/\b\d+\s*tokens?\b/gi, '<N> tokens');
-  // 位置情報は最後に落とす(パス:行:列 と "line 12, column 5" の両方)
-  text = text.replace(/:\d+:\d+/g, '');
-  text = text.replace(/\bline\s+\d+(\s*,\s*column\s+\d+)?/gi, 'line');
-  text = text.replace(/:\d+\b/g, '');
   text = text.replace(/\s+/g, ' ').trim();
   return text;
 }

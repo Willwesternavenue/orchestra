@@ -79,10 +79,14 @@ export class BuilderService {
     return rendered;
   }
 
-  async build(input: { jobId: string; task: any; workspace: any; actor?: string; role?: string; failure?: any }): Promise<any> {
+  async build(input: { jobId: string; task: any; workspace: any; actor?: string; role?: string; failure?: any; attempt?: number }): Promise<any> {
     const { jobId, task, workspace } = input;
     const role = input.role === 'REPAIR' ? 'REPAIR' : 'BUILDER';
     const actor = input.actor ?? role;
+    // task はここでは attempt_count 加算前のスナップショット(build-runner が
+    // incrementAttempt する前に渡す)。cost_events.attempt を task_failures と
+    // 揃えるため、呼出し元が知っている実際の attempt 番号を優先する。
+    const attempt = input.attempt ?? task.attempt_count + 1;
     const provider = this.provider ?? (await this.lazyProvider());
     const providerName = provider?.constructor?.name === 'AnthropicAdapter' ? 'anthropic' : 'fake';
     const maxTurns = this.config.builder?.max_turns ?? 12;
@@ -130,7 +134,7 @@ export class BuilderService {
         if (this.costs) {
           this.costs.record({
             jobId, taskId: task.id, agentRole: role, provider: providerName,
-            model: turn.model ?? model, usage: turn.usage ?? {}, attempt: task.attempt_count
+            model: turn.model ?? model, usage: turn.usage ?? {}, attempt
           });
         }
         // Echo the assistant's raw content blocks back into the transcript so a real
