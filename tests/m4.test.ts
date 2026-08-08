@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { harness } from './m1.test.js';
+import { classifyFailure } from '../src/repair/error-classifier.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m4-')); }
 
@@ -60,4 +61,31 @@ test('M4 store: cost_events round-trip, sum and job cost update', () => {
     assert.equal(updated.actual_cost, 25.5);
     assert.equal(updated.cost_mode, 'WARNING');
   } finally { h.close(); }
+});
+
+test('M4-AT-001: classifyFailure maps failures to §15.1 classes deterministically', () => {
+  const base = { errorCode: 'COMMAND_FAILED', commandId: 'verify_tests', status: 'FAILED', stdout: '', stderr: '' };
+  const cls = (over) => classifyFailure({ ...base, ...over }).errorClass;
+
+  assert.equal(cls({ status: 'TIMED_OUT', errorCode: 'COMMAND_TIMEOUT' }), 'TIMEOUT');
+  assert.equal(cls({ status: 'BUILDER_ERROR', errorCode: 'MODEL_PROVIDER_ERROR' }), 'MODEL_PROVIDER_ERROR');
+  assert.equal(cls({ status: 'DENIED', errorCode: 'COMMAND_NOT_ALLOWED' }), 'PERMISSION_VIOLATION');
+  assert.equal(cls({ status: 'CHECKPOINT_REJECTED', errorCode: 'CHECKPOINT_INVALID', stderr: 'Change is outside allowed write scope: rogue.txt' }), 'PERMISSION_VIOLATION');
+  assert.equal(cls({ stderr: 'SyntaxError: Unexpected token }' }), 'SYNTAX_ERROR');
+  assert.equal(cls({ stderr: "TypeError: greet is not a function" }), 'TYPE_ERROR');
+  assert.equal(cls({ stderr: 'src/a.ts(3,5): error TS2345: Argument of type ...' }), 'TYPE_ERROR');
+  assert.equal(cls({ stderr: "Cannot find module '../src/greet.js'" }), 'DEPENDENCY_ERROR');
+  assert.equal(cls({ stderr: 'ERR_MODULE_NOT_FOUND' }), 'DEPENDENCY_ERROR');
+  assert.equal(cls({ commandId: 'migrate_db', stderr: 'migration 002 failed' }), 'MIGRATION_ERROR');
+  assert.equal(cls({ stdout: 'not ok 1 - greet\n# fail 1' }), 'UNIT_TEST_FAILURE');
+  assert.equal(cls({ stdout: 'AssertionError [ERR_ASSERTION]: expected Hello' }), 'UNIT_TEST_FAILURE');
+  assert.equal(cls({ commandId: 'build_app', stdout: 'something odd', stderr: '' }), 'BUILD_ERROR');
+  assert.equal(cls({ stdout: 'nothing recognizable', stderr: '' }), 'UNKNOWN');
+
+  // ordering is part of the contract: a timeout that also printed an assertion is still TIMEOUT
+  assert.equal(cls({ status: 'TIMED_OUT', errorCode: 'COMMAND_TIMEOUT', stdout: 'AssertionError: x' }), 'TIMEOUT');
+  // message carries evidence, not the whole log
+  const out = classifyFailure({ ...base, stderr: 'SyntaxError: Unexpected token }\n  at foo' });
+  assert.match(out.message, /SyntaxError/);
+  assert.ok(!out.message.includes('\n'), 'message must be a single line');
 });
