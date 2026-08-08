@@ -9,7 +9,7 @@ import { computeCostJpy } from '../providers/cost.js';
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export class BuilderService {
-  store; config; jobs; commands; workspaces; provider;
+  store; config; jobs; commands; workspaces; provider; costs;
 
   constructor(deps: any) {
     this.store = deps.store;
@@ -21,6 +21,9 @@ export class BuilderService {
     // Constructing a provider eagerly (e.g. FakeProvider) reads a script file
     // relative to project_root and would break app init in every non-builder harness.
     this.provider = deps.provider;
+    // Optional cost ledger: when present, every turn is gated (assertCanSpend) and
+    // recorded (record). Absent in unit tests that only exercise the loop.
+    this.costs = deps.costs;
   }
 
   private async lazyProvider(): Promise<any> {
@@ -48,33 +51,58 @@ export class BuilderService {
     }
   }
 
-  private renderSystem(task: any, workspace: any): string {
-    const template = readFileSync(this.assetPath('prompts/builder-agent.md'), 'utf8');
-    return template
-      .replace('{{TASK}}', JSON.stringify({
+  // ロールで変わるのはプロンプトと入力だけ。ツール・強制境界・agent_runs 記録は
+  // BUILDER と REPAIR で共有する(M3 で三度のレビューを経た境界を二重化しない)。
+  // 置換は関数形式で行う: モデルや計画由来のタイトルに含まれる `$&` などを
+  // 置換パターンとして解釈させないため。
+  private renderSystem(task: any, workspace: any, role: string, failure: any): string {
+    const asset = role === 'REPAIR' ? 'prompts/repair-agent.md' : 'prompts/builder-agent.md';
+    const template = readFileSync(this.assetPath(asset), 'utf8');
+    let rendered = template
+      .replace('{{TASK}}', () => JSON.stringify({
         task_id: task.id, title: task.title, type: task.type,
         requirement_ids: task.requirement_ids ?? [], acceptance_test_ids: task.acceptance_test_ids ?? []
       }, null, 2))
-      .replace('{{ALLOWED_WRITE_GLOBS}}', (task.allowed_write_globs ?? []).join(', '))
-      .replace('{{COMMAND_CATALOG}}', this.commandCatalog(workspace))
-      .replace('{{COMPLETION_COMMAND_IDS}}', (task.command_ids ?? []).join(', '));
+      .replace('{{ALLOWED_WRITE_GLOBS}}', () => (task.allowed_write_globs ?? []).join(', '))
+      .replace('{{COMMAND_CATALOG}}', () => this.commandCatalog(workspace))
+      .replace('{{COMPLETION_COMMAND_IDS}}', () => (task.command_ids ?? []).join(', '));
+    if (role === 'REPAIR') {
+      const f = failure ?? {};
+      rendered = rendered
+        .replace('{{ERROR_CLASS}}', () => f.errorClass ?? 'UNKNOWN')
+        .replace('{{FINGERPRINT}}', () => f.fingerprint ?? '')
+        .replace('{{FAILED_COMMAND_ID}}', () => f.commandId ?? '')
+        .replace('{{FAILURE_MESSAGE}}', () => f.message ?? '')
+        .replace('{{LOG_EXCERPT}}', () => f.logExcerpt ?? '(no log captured)')
+        .replace('{{FAILURE_DIFF}}', () => f.diff ?? '(no diff captured)');
+    }
+    return rendered;
   }
 
-  async build(input: { jobId: string; task: any; workspace: any; actor?: string }): Promise<any> {
+  async build(input: { jobId: string; task: any; workspace: any; actor?: string; role?: string; failure?: any }): Promise<any> {
     const { jobId, task, workspace } = input;
-    const actor = input.actor ?? 'BUILDER';
+    const role = input.role === 'REPAIR' ? 'REPAIR' : 'BUILDER';
+    const actor = input.actor ?? role;
     const provider = this.provider ?? (await this.lazyProvider());
+    const providerName = provider?.constructor?.name === 'AnthropicAdapter' ? 'anthropic' : 'fake';
     const maxTurns = this.config.builder?.max_turns ?? 12;
 
-    const system = this.renderSystem(task, workspace);
-    const firstUser = `Implement ${task.id} ("${task.title}") in this repository. Write only inside the allowed globs, then call finish.`;
+    const system = this.renderSystem(task, workspace, role, input.failure);
+    const firstUser = role === 'REPAIR'
+      ? `Repair ${task.id}: the completion commands failed. State your hypothesis, make the smallest fix, verify with run_command, then call finish.`
+      : `Implement ${task.id} ("${task.title}") in this repository. Write only inside the allowed globs, then call finish.`;
     const messages: any[] = [{ role: 'user', content: firstUser }];
-    const ctx = {
+    const ctx: any = {
       repositoryPath: workspace.repository_path,
       jobId, workspace, task, actor,
       commands: this.commands,
       maxReadBytes: this.config.builder?.max_read_bytes ?? 65536
     };
+    if (role === 'REPAIR') {
+      // §16.2: 修復は触れるファイル数を機械側で縛る。
+      ctx.maxChangedFiles = this.config.repair?.max_changed_files ?? 5;
+      ctx.changedFiles = new Set();
+    }
 
     const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
     const startedAt = new Date().toISOString();
@@ -85,8 +113,11 @@ export class BuilderService {
 
     try {
       while (turns < maxTurns) {
+        // §17.5: 新規 AI 呼出しの直前に判定する。長いループの途中でも、
+        // 次のターンに入る前に止まる。
+        if (this.costs) this.costs.assertCanSpend(jobId);
         const turn = await provider.converse({
-          role: 'BUILDER', system, messages, tools: TOOL_DEFINITIONS,
+          role, system, messages, tools: TOOL_DEFINITIONS,
           maxOutputTokens: this.config.providers?.anthropic?.max_output_tokens ?? 8192,
           timeoutSeconds: this.config.providers?.anthropic?.timeout_seconds ?? 120,
           metadata: { jobId, taskId: task.id }
@@ -96,6 +127,12 @@ export class BuilderService {
         usage.input_tokens += turn.usage?.input_tokens ?? 0;
         usage.output_tokens += turn.usage?.output_tokens ?? 0;
         usage.cache_read_tokens += turn.usage?.cache_read_tokens ?? 0;
+        if (this.costs) {
+          this.costs.record({
+            jobId, taskId: task.id, agentRole: role, provider: providerName,
+            model: turn.model ?? model, usage: turn.usage ?? {}, attempt: task.attempt_count
+          });
+        }
         // Echo the assistant's raw content blocks back into the transcript so a real
         // multi-turn API call stays well-formed (the next request's messages array
         // must alternate user/assistant with the assistant turn exactly as returned).
@@ -120,28 +157,29 @@ export class BuilderService {
       // getting wedged in RUNNING.
       this.recordRun({
         jobId, task, provider, model, system, firstUser, usage, startedAt, turns,
-        finished, summary, status: 'FAILED'
+        finished, summary, status: 'FAILED', role
       });
       this.store.insertEvent({
-        id: `EVT-${randomUUID()}`, job_id: jobId, task_id: task.id, type: 'AGENT_RUN_FAILED', actor: 'BUILDER',
+        id: `EVT-${randomUUID()}`, job_id: jobId, task_id: task.id, type: 'AGENT_RUN_FAILED', actor: role,
         timestamp: new Date().toISOString(),
-        metadata: { role: 'BUILDER', error_code: error?.code ?? 'MODEL_PROVIDER_ERROR', message: error?.message ?? String(error) }
+        metadata: { role, error_code: error?.code ?? 'MODEL_PROVIDER_ERROR', message: error?.message ?? String(error) }
       });
       throw error;
     }
 
-    this.recordRun({ jobId, task, provider, model, system, firstUser, usage, startedAt, turns, finished, summary, status: 'OK' });
+    this.recordRun({ jobId, task, provider, model, system, firstUser, usage, startedAt, turns, finished, summary, status: 'OK', role });
     return { turns, finished, summary, usage, model };
   }
 
   private recordRun(input: any): void {
     const { jobId, task, provider, model, system, firstUser, usage, startedAt, turns, finished, summary, status } = input;
+    const role = input.role === 'REPAIR' ? 'REPAIR' : 'BUILDER';
     const endedAt = new Date().toISOString();
     const job = this.jobs.get(jobId);
     const promptHash = createHash('sha256').update(`${system}\n${firstUser}`).digest('hex');
     const cost = computeCostJpy(model, usage, this.config.providers?.pricing ?? {}, job.fx_rate_to_jpy);
     this.store.insertAgentRun({
-      id: `AGR-${randomUUID()}`, job_id: jobId, task_id: task.id, role: 'BUILDER',
+      id: `AGR-${randomUUID()}`, job_id: jobId, task_id: task.id, role,
       provider: provider?.constructor?.name === 'AnthropicAdapter' ? 'anthropic' : 'fake',
       model, prompt_hash: promptHash, status: status ?? 'OK',
       started_at: startedAt, ended_at: endedAt,
@@ -149,8 +187,8 @@ export class BuilderService {
       created_at: endedAt
     }, {
       id: `EVT-${randomUUID()}`, job_id: jobId, task_id: task.id,
-      type: 'AGENT_RUN_COMPLETED', actor: 'BUILDER', timestamp: endedAt,
-      metadata: { role: 'BUILDER', model, prompt_hash: promptHash, usage, cost_jpy: cost.cost_jpy, turns, finished, summary }
+      type: 'AGENT_RUN_COMPLETED', actor: role, timestamp: endedAt,
+      metadata: { role, model, prompt_hash: promptHash, usage, cost_jpy: cost.cost_jpy, turns, finished, summary }
     });
   }
 }

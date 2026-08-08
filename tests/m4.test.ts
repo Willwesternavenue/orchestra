@@ -8,6 +8,10 @@ import { harness } from './m1.test.js';
 import { classifyFailure } from '../src/repair/error-classifier.js';
 import { computeFingerprint, normalizeMessage, extractStackFrames } from '../src/repair/fingerprint.js';
 import { CostLedger } from '../src/cost/cost-ledger.js';
+import { BuilderService } from '../src/builder/builder-service.js';
+import { FakeProvider } from '../src/providers/fake-provider.js';
+import { executeTool } from '../src/builder/builder-tools.js';
+import { prepareReadyWorkspace } from './helpers.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m4-')); }
 
@@ -196,4 +200,65 @@ test('M4-AT-009: assertCanSpend throws COST_LIMIT once the hard limit is passed'
     ledger.record({ jobId: job.id, agentRole: 'BUILDER', provider: 'fake', model: 'claude-sonnet-5', usage: USAGE });
     assert.throws(() => ledger.assertCanSpend(job.id), (e) => e.code === 'COST_LIMIT');
   } finally { h.close(); }
+});
+
+function repairProvider(root, turns) {
+  writeFileSync(join(root, 'plan-empty.json'), '[]');
+  writeFileSync(join(root, 'repair-turns.json'), JSON.stringify(turns));
+  return new FakeProvider({
+    project_root: root,
+    providers: { fake: { script_path: 'plan-empty.json', builder_script_path: 'repair-turns.json' } }
+  });
+}
+
+test('M4-AT-004: a REPAIR build uses the repair prompt and records role=REPAIR', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    const ws = await prepareReadyWorkspace(h, job.id);
+    const task = h.app.tasks.createFromPlan(job.id, {
+      task_id: 'TASK-001', title: 'greet', type: 'FEATURE', dependencies: [],
+      allowed_write_globs: ['src/**', 'tests/**'], forbidden_globs: [],
+      command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 3, risk_level: 'LOW'
+    }, 'PLANNER');
+
+    let capturedSystem = null;
+    let capturedRole = null;
+    const provider = repairProvider(h.root, [
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'fixed' } }] }
+    ]);
+    const originalConverse = provider.converse.bind(provider);
+    provider.converse = async (req) => { capturedSystem = req.system; capturedRole = req.role; return originalConverse(req); };
+
+    const builder = new BuilderService({ store: h.app.store, config: h.app.config, jobs: h.app.jobs, commands: h.app.commands, workspaces: h.app.workspaces, provider });
+    await builder.build({
+      jobId: job.id, task, workspace: ws, actor: 'TEST', role: 'REPAIR',
+      failure: { errorClass: 'UNIT_TEST_FAILURE', fingerprint: 'fp-aaa', commandId: 'verify_tests', message: 'greet failed', logExcerpt: '# fail 1', diff: '--- a/src/greet.js' }
+    });
+
+    assert.match(capturedSystem, /Repair/i, 'REPAIR must render the repair prompt');
+    assert.ok(capturedSystem.includes('fp-aaa') && capturedSystem.includes('UNIT_TEST_FAILURE'), 'the failure must reach the prompt');
+    assert.equal(capturedRole, 'REPAIR');
+    const runs = h.app.store.listAgentRuns(job.id).filter((r) => r.role === 'REPAIR');
+    assert.equal(runs.length, 1);
+  } finally { h.close(); }
+});
+
+test('M4-AT-005: the repair changed-file cap is enforced by the machine', async () => {
+  const root = tmpRoot();
+  const ctx = {
+    repositoryPath: root, jobId: 'J', actor: 'T', maxReadBytes: 65536,
+    maxChangedFiles: 2, changedFiles: new Set(),
+    task: { id: 'TASK-001', allowed_write_globs: ['src/**'], forbidden_globs: [] },
+    workspace: { id: 'W' }, commands: { run: async () => ({ status: 'SUCCEEDED', exit_code: 0, error_code: null, stdout_path: null, stderr_path: null }) }
+  };
+  const write = (path) => executeTool({ id: 't', name: 'write_file', input: { path, content: 'x' } }, ctx);
+
+  assert.equal((await write('src/a.js')).isError, false);
+  assert.equal((await write('src/b.js')).isError, false);
+  assert.equal((await write('src/a.js')).isError, false, 'rewriting an already-counted file is allowed');
+  const third = await write('src/c.js');
+  assert.equal(third.isError, true);
+  assert.match(third.content, /chang/i);
+  assert.equal(existsSync(join(root, 'src/c.js')), false, 'a capped write must not reach disk');
 });
