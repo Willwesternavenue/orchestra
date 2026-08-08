@@ -15,6 +15,7 @@ import { OperationService } from './operations/operation-service.js';
 import { CrashRecovery } from './operations/crash-recovery.js';
 import { PlanningService } from './planning/planning-service.js';
 import { BuilderService } from './builder/builder-service.js';
+import { CostLedger } from './cost/cost-ledger.js';
 
 export function createApplication(options: any = {}): any {
   const config = loadConfig(options);
@@ -29,13 +30,14 @@ export function createApplication(options: any = {}): any {
   const commands = new CommandRunner({ store, config, operations });
   const checkpoints = new CheckpointService({ store, config, jobs, git, tasks, workspaces, locks, commands, operations });
   const rollbacks = new RollbackService({ store, config, jobs, git, locks, commands, workspaces, operations });
+  const costs = new CostLedger({ store, config, jobs });
   // Provider is NOT constructed here: BuilderService builds it lazily at build() time.
-  const builder = new BuilderService({ store, config, jobs, commands, workspaces });
-  const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces, rollbacks, builder });
+  const builder = new BuilderService({ store, config, jobs, commands, workspaces, costs });
+  const runner = new BuildRunner({ store, config, jobs, tasks, checkpoints, commands, workspaces, rollbacks, builder, costs });
   const recovery = new CrashRecovery({ store, config, jobs, workspaces, locks, git });
   // Provider is NOT constructed here: PlanningService builds it lazily at plan()
   // time so app init never touches provider config (e.g. FakeProvider script).
-  const planning = new PlanningService({ store, config, jobs, tasks, workspaces });
+  const planning = new PlanningService({ store, config, jobs, tasks, workspaces, costs });
   return {
     config,
     store,
@@ -53,6 +55,7 @@ export function createApplication(options: any = {}): any {
     operations,
     recovery,
     planning,
+    costs,
     close: () => store.close()
   };
 }

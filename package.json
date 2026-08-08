@@ -24,6 +24,9 @@
     "m3:demo": "npm run build --silent && node dist/src/cli.js m3:demo",
     "m3:verify": "npm test && npm run m3:demo",
     "m3:smoke": "npm run build --silent && node dist/src/cli.js m3:smoke",
+    "m4:demo:repair": "npm run build --silent && node dist/src/cli.js m4:demo:repair",
+    "m4:demo:cost": "npm run build --silent && node dist/src/cli.js m4:demo:cost",
+    "m4:verify": "npm test && npm run m4:demo:repair && npm run m4:demo:cost",
     "serve": "npm run build --silent && node dist/src/cli.js serve"
   },
   "bin": {

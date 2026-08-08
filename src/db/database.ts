@@ -230,6 +230,46 @@ const MIGRATIONS = [
       );
       CREATE INDEX IF NOT EXISTS idx_agent_runs_job ON agent_runs(job_id, started_at);
     `
+  },
+  {
+    version: 5,
+    sql: `
+      CREATE TABLE IF NOT EXISTS task_failures (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        task_id TEXT,
+        attempt INTEGER NOT NULL,
+        error_class TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        command_id TEXT,
+        message TEXT NOT NULL,
+        evidence_path TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_failures_fp ON task_failures(job_id, task_id, fingerprint);
+
+      CREATE TABLE IF NOT EXISTS cost_events (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        task_id TEXT,
+        agent_role TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        tool_runtime_seconds REAL NOT NULL DEFAULT 0,
+        provider_cost_usd REAL NOT NULL DEFAULT 0,
+        fx_rate_to_jpy REAL NOT NULL,
+        fx_rate_source TEXT NOT NULL,
+        infra_cost_jpy REAL NOT NULL DEFAULT 0,
+        model_cost_jpy REAL NOT NULL DEFAULT 0,
+        total_cost_jpy REAL NOT NULL DEFAULT 0,
+        attempt INTEGER,
+        recorded_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cost_events_job ON cost_events(job_id, recorded_at);
+    `
   }
 ];
 

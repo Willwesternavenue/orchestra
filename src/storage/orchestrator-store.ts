@@ -180,6 +180,29 @@ function mapAgentRun(row: any): any {
   };
 }
 
+function mapTaskFailure(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, task_id: row.task_id, attempt: row.attempt,
+    error_class: row.error_class, fingerprint: row.fingerprint, command_id: row.command_id,
+    message: row.message, evidence_path: row.evidence_path, created_at: row.created_at
+  };
+}
+
+function mapCostEvent(row: any): any {
+  if (!row) return null;
+  return {
+    id: row.id, job_id: row.job_id, task_id: row.task_id, agent_role: row.agent_role,
+    provider: row.provider, model: row.model,
+    input_tokens: row.input_tokens, output_tokens: row.output_tokens,
+    cache_read_tokens: row.cache_read_tokens, tool_runtime_seconds: row.tool_runtime_seconds,
+    provider_cost_usd: row.provider_cost_usd, fx_rate_to_jpy: row.fx_rate_to_jpy,
+    fx_rate_source: row.fx_rate_source, infra_cost_jpy: row.infra_cost_jpy,
+    model_cost_jpy: row.model_cost_jpy, total_cost_jpy: row.total_cost_jpy,
+    attempt: row.attempt, recorded_at: row.recorded_at
+  };
+}
+
 export class OrchestratorStore {
   database: OrchestratorDatabase;
   db: any;
@@ -505,7 +528,7 @@ export class OrchestratorStore {
   }
 
   listCommandRuns(jobId: string): any[] {
-    return this.db.prepare('SELECT * FROM command_runs WHERE job_id = ? ORDER BY started_at ASC').all(jobId).map(mapCommandRun);
+    return this.db.prepare('SELECT * FROM command_runs WHERE job_id = ? ORDER BY started_at ASC, rowid ASC').all(jobId).map(mapCommandRun);
   }
 
   insertAgentRun(row: any, event?: any): any {
@@ -525,6 +548,76 @@ export class OrchestratorStore {
   listAgentRuns(jobId: string): any[] {
     return this.db.prepare('SELECT * FROM agent_runs WHERE job_id = ? ORDER BY started_at ASC, rowid ASC')
       .all(jobId).map(mapAgentRun);
+  }
+
+  insertTaskFailure(row: any, event?: any): any {
+    return this.database.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO task_failures(id, job_id, task_id, attempt, error_class, fingerprint,
+          command_id, message, evidence_path, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(row.id, row.job_id, row.task_id ?? null, row.attempt, row.error_class,
+        row.fingerprint, row.command_id ?? null, row.message, row.evidence_path ?? null, row.created_at);
+      if (event) this.insertEvent(event);
+      return mapTaskFailure(this.db.prepare('SELECT * FROM task_failures WHERE id = ?').get(row.id));
+    });
+  }
+
+  listTaskFailures(jobId: string, taskId?: string): any[] {
+    const rows = taskId
+      ? this.db.prepare('SELECT * FROM task_failures WHERE job_id = ? AND task_id = ? ORDER BY created_at ASC, rowid ASC').all(jobId, taskId)
+      : this.db.prepare('SELECT * FROM task_failures WHERE job_id = ? ORDER BY created_at ASC, rowid ASC').all(jobId);
+    return rows.map(mapTaskFailure);
+  }
+
+  countFailuresByFingerprint(jobId: string, taskId: string, fingerprint: string): number {
+    return Number(this.db.prepare(
+      'SELECT COUNT(*) AS count FROM task_failures WHERE job_id = ? AND task_id = ? AND fingerprint = ?'
+    ).get(jobId, taskId, fingerprint).count);
+  }
+
+  insertCostEvent(row: any, event?: any): any {
+    return this.database.transaction(() => {
+      this.db.prepare(`
+        INSERT INTO cost_events(id, job_id, task_id, agent_role, provider, model,
+          input_tokens, output_tokens, cache_read_tokens, tool_runtime_seconds,
+          provider_cost_usd, fx_rate_to_jpy, fx_rate_source, infra_cost_jpy,
+          model_cost_jpy, total_cost_jpy, attempt, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(row.id, row.job_id, row.task_id ?? null, row.agent_role, row.provider, row.model,
+        row.input_tokens, row.output_tokens, row.cache_read_tokens, row.tool_runtime_seconds,
+        row.provider_cost_usd, row.fx_rate_to_jpy, row.fx_rate_source, row.infra_cost_jpy,
+        row.model_cost_jpy, row.total_cost_jpy, row.attempt ?? null, row.recorded_at);
+      if (event) this.insertEvent(event);
+      return mapCostEvent(this.db.prepare('SELECT * FROM cost_events WHERE id = ?').get(row.id));
+    });
+  }
+
+  listCostEvents(jobId: string): any[] {
+    return this.db.prepare('SELECT * FROM cost_events WHERE job_id = ? ORDER BY recorded_at ASC, rowid ASC')
+      .all(jobId).map(mapCostEvent);
+  }
+
+  sumCostJpy(jobId: string): number {
+    return Number(this.db.prepare(
+      'SELECT COALESCE(SUM(total_cost_jpy), 0) AS total FROM cost_events WHERE job_id = ?'
+    ).get(jobId).total);
+  }
+
+  updateJobCost(jobId: string, actualCost: number, costMode: string): any {
+    const result = this.db.prepare('UPDATE jobs SET actual_cost = ?, cost_mode = ?, updated_at = ? WHERE id = ?')
+      .run(actualCost, costMode, new Date().toISOString(), jobId);
+    if (Number(result.changes) !== 1) throw new Error(`Job not found: ${jobId}`);
+    return this.getJob(jobId);
+  }
+
+  // §5.4: タスク単位の実費を tasks.actual_cost に反映する。recordTaskCost が
+  // cost_events を合計するたびに呼ぶ(TASK_COST_RECORDED イベントとは別の永続化)。
+  updateTaskCost(jobId: string, taskId: string, actualCost: number): any {
+    const result = this.db.prepare('UPDATE tasks SET actual_cost = ?, updated_at = ? WHERE job_id = ? AND id = ?')
+      .run(actualCost, new Date().toISOString(), jobId, taskId);
+    if (Number(result.changes) !== 1) throw new Error(`Task not found: ${jobId}/${taskId}`);
+    return this.getTask(jobId, taskId);
   }
 
   countRunningCommands(jobId: string): number {

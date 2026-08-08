@@ -119,6 +119,15 @@ export async function executeTool(toolUse: any, ctx: any): Promise<any> {
       if (!matchesAny(rel, task.allowed_write_globs ?? []) || isForbiddenPath(rel, forbidden)) {
         return fail(`Path is outside the allowed write scope for ${task.id}: ${rel}. Allowed: ${(task.allowed_write_globs ?? []).join(', ')}`);
       }
+      // §16.2 修復制約: 1回のビルドで触れる相異なるファイル数を機械側で縛る。
+      // 既に数えたパスへの再書き込みは許す(同じファイルの修正を繰り返すのは正当)。
+      if (typeof ctx?.maxChangedFiles === 'number') {
+        const changed = ctx.changedFiles ?? (ctx.changedFiles = new Set());
+        if (!changed.has(rel) && changed.size >= ctx.maxChangedFiles) {
+          return fail(`Repair may change at most ${ctx.maxChangedFiles} files; ${rel} would exceed that. Revisit an already-changed file instead.`);
+        }
+        changed.add(rel);
+      }
       // The lstat-then-write pattern used previously is TOCTOU-vulnerable: a symlink
       // planted between the check and the write reopens the escape. Instead, perform
       // the write itself with O_NOFOLLOW so the "is this a symlink" check and the

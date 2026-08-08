@@ -42,6 +42,10 @@
   <table><thead><tr><th>Reason</th><th>Task</th><th>Note</th><th>Resolution</th><th>Resolved</th></tr></thead><tbody id="interventions"></tbody></table>
   <h2>Agent Runs</h2>
   <table><thead><tr><th>Model</th><th>Provider</th><th>Status</th><th>cost_jpy</th><th>Started</th></tr></thead><tbody id="agent-runs"></tbody></table>
+  <h2>Cost</h2>
+  <table><thead><tr><th>Actual</th><th>Target</th><th>Warning</th><th>Hard Limit</th><th>Cost Mode</th><th>Cost Events</th></tr></thead><tbody id="cost"></tbody></table>
+  <h2>Failures</h2>
+  <table><thead><tr><th>Attempt</th><th>Class</th><th>Fingerprint</th><th>Command</th><th>Message</th></tr></thead><tbody id="failures"></tbody></table>
   <h2>Events(直近30件)</h2>
   <table id="events-table"><thead><tr><th>Time</th><th>Type</th><th>Task</th><th>Actor</th><th>Detail</th></tr></thead><tbody id="events"></tbody></table>
 </div>
@@ -220,6 +224,29 @@ function agentRunRow(run) {
   );
   return tr;
 }
+function costRow(job, costEventCount) {
+  const tr = document.createElement('tr');
+  tr.append(
+    cell(job.actual_cost),
+    cell(job.target_cost),
+    cell(job.warning_cost),
+    cell(job.hard_limit),
+    cell(job.cost_mode, 'status'),
+    cell(costEventCount)
+  );
+  return tr;
+}
+function failureRow(row) {
+  const tr = document.createElement('tr');
+  tr.append(
+    cell(row.attempt),
+    cell(row.error_class),
+    cell((row.fingerprint || '').slice(0, 8), 'status'),
+    cell(row.command_id),
+    cell(row.message)
+  );
+  return tr;
+}
 function eventRow(event) {
   const tr = document.createElement('tr');
   tr.append(
@@ -233,12 +260,14 @@ function eventRow(event) {
 }
 
 async function refreshDetail() {
-  const [job, tasks, checkpoints, interventions, agentRuns, events] = await Promise.all([
+  const [job, tasks, checkpoints, interventions, agentRuns, failures, costEvents, events] = await Promise.all([
     api(`/jobs/${selectedJobId}`),
     api(`/jobs/${selectedJobId}/tasks`),
     api(`/jobs/${selectedJobId}/checkpoints`),
     api(`/jobs/${selectedJobId}/interventions`),
     api(`/jobs/${selectedJobId}/agent_runs`),
+    api(`/jobs/${selectedJobId}/failures`),
+    api(`/jobs/${selectedJobId}/cost_events`),
     api(`/jobs/${selectedJobId}/events`)
   ]);
   latestCheckpoints = checkpoints;
@@ -249,6 +278,8 @@ async function refreshDetail() {
   el('checkpoints').replaceChildren(...checkpoints.map(checkpointRow));
   el('interventions').replaceChildren(...interventions.map(interventionRow));
   el('agent-runs').replaceChildren(...agentRuns.map(agentRunRow));
+  el('cost').replaceChildren(costRow(job, costEvents.length));
+  el('failures').replaceChildren(...failures.map(failureRow));
   el('events').replaceChildren(...events.slice(-30).reverse().map(eventRow));
 }
 

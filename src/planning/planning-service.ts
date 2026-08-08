@@ -11,7 +11,7 @@ import { computeCostJpy } from '../providers/cost.js';
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export class PlanningService {
-  store; config; jobs; tasks; workspaces; provider;
+  store; config; jobs; tasks; workspaces; provider; costs;
 
   constructor(deps: any) {
     this.store = deps.store;
@@ -23,6 +23,9 @@ export class PlanningService {
     // provider eagerly (e.g. FakeProvider) reads a script file relative to
     // project_root and would break app init in every non-planning harness.
     this.provider = deps.provider;
+    // Optional cost ledger: when present, the planning call is gated (assertCanSpend)
+    // and recorded (record). Absent in unit tests that only exercise the loop.
+    this.costs = deps.costs;
   }
 
   async plan(jobId: string, actor = 'PLANNER'): Promise<any> {
@@ -47,7 +50,19 @@ export class PlanningService {
     for (let attempt = 0; attempt <= limit; attempt++) {
       const system = this.renderSystem();
       const user = this.render(promptTemplate, { projectSpec, commandPolicy, job, feedback });
-      const result = await this.callProvider(provider, job, { role: 'PLANNING', system, user, outputSchema });
+      let result;
+      try {
+        result = await this.callProvider(provider, job, { role: 'PLANNING', system, user, outputSchema });
+      } catch (error: any) {
+        if (error?.code === 'COST_LIMIT') {
+          // §17.5: ハードリミット到達は終端。retry も PLAN_REJECTED への
+          // フォールスルーもしない — 他の終端パス(HUMAN_INTERVENTION 等)と
+          // 同様、即座に COST_LIMIT_REACHED へ遷移して抜ける。
+          this.jobs.transition(jobId, 'COST_LIMIT_REACHED', { actor, reason: 'cost hard limit reached during planning' });
+          return { plan: null, tasks: [], rejected: true, costLimitReached: true };
+        }
+        throw error;
+      }
 
       const validation = validatePlan(result.parsed, {
         projectSpec,
@@ -85,6 +100,11 @@ export class PlanningService {
   }
 
   private async callProvider(provider: any, job: any, req: any): Promise<any> {
+    // §17.5: 新規 AI 呼出しの直前に判定する。try の外で行う: COST_LIMIT は
+    // provider の失敗ではなく終端条件であり、下の catch(provider error として
+    // AGENT_RUN_FAILED を記録して CLOCK_STOPPED にする経路)に飲み込ませては
+    // ならない。COST_LIMIT はそのまま呼出し元(plan())まで伝播させる。
+    if (this.costs) this.costs.assertCanSpend(job.id);
     const startedAt = new Date().toISOString();
     let result;
     try {
@@ -103,6 +123,13 @@ export class PlanningService {
       });
       try { this.jobs.clockStop(job.id, 'provider error during planning', 'PLANNER'); } catch { /* already stopped */ }
       throw error;
+    }
+    if (this.costs) {
+      this.costs.record({
+        jobId: job.id, agentRole: 'PLANNING',
+        provider: provider?.constructor?.name === 'AnthropicAdapter' ? 'anthropic' : 'fake',
+        model: result.model, usage: result.usage ?? {}
+      });
     }
     const endedAt = new Date().toISOString();
     const promptHash = createHash('sha256').update(`${req.system}\n${req.user}`).digest('hex');
