@@ -11,7 +11,7 @@ import { computeCostJpy } from '../providers/cost.js';
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export class PlanningService {
-  store; config; jobs; tasks; workspaces; provider;
+  store; config; jobs; tasks; workspaces; provider; costs;
 
   constructor(deps: any) {
     this.store = deps.store;
@@ -23,6 +23,9 @@ export class PlanningService {
     // provider eagerly (e.g. FakeProvider) reads a script file relative to
     // project_root and would break app init in every non-planning harness.
     this.provider = deps.provider;
+    // Optional cost ledger: when present, the planning call is gated (assertCanSpend)
+    // and recorded (record). Absent in unit tests that only exercise the loop.
+    this.costs = deps.costs;
   }
 
   async plan(jobId: string, actor = 'PLANNER'): Promise<any> {
@@ -88,6 +91,8 @@ export class PlanningService {
     const startedAt = new Date().toISOString();
     let result;
     try {
+      // §17.5: 新規 AI 呼出しの直前に判定する。
+      if (this.costs) this.costs.assertCanSpend(job.id);
       result = await provider.generate({
         role: req.role, system: req.system, user: req.user, outputSchema: req.outputSchema,
         maxOutputTokens: this.config.providers?.anthropic?.max_output_tokens ?? 8192,
@@ -103,6 +108,13 @@ export class PlanningService {
       });
       try { this.jobs.clockStop(job.id, 'provider error during planning', 'PLANNER'); } catch { /* already stopped */ }
       throw error;
+    }
+    if (this.costs) {
+      this.costs.record({
+        jobId: job.id, agentRole: 'PLANNING',
+        provider: provider?.constructor?.name === 'AnthropicAdapter' ? 'anthropic' : 'fake',
+        model: result.model, usage: result.usage ?? {}
+      });
     }
     const endedAt = new Date().toISOString();
     const promptHash = createHash('sha256').update(`${req.system}\n${req.user}`).digest('hex');

@@ -12,6 +12,7 @@ import { BuilderService } from '../src/builder/builder-service.js';
 import { FakeProvider } from '../src/providers/fake-provider.js';
 import { executeTool } from '../src/builder/builder-tools.js';
 import { prepareReadyWorkspace } from './helpers.js';
+import { BuildRunner } from '../src/execution-plane/build-runner.js';
 
 function tmpRoot() { return mkdtempSync(join(tmpdir(), 'orch-m4-')); }
 
@@ -261,4 +262,112 @@ test('M4-AT-005: the repair changed-file cap is enforced by the machine', async 
   assert.equal(third.isError, true);
   assert.match(third.content, /chang/i);
   assert.equal(existsSync(join(root, 'src/c.js')), false, 'a capped write must not reach disk');
+});
+
+const GREET_OK = 'export function greet(name) {\n  return `Hello, ${name}!`;\n}\n';
+const GREET_BROKEN = 'export function greet(name) {\n  return `Goodbye, ${name}!`;\n}\n';
+const GREET_TEST = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { greet } from '../src/greet.js';\n\ntest('greet', () => {\n  assert.equal(greet('World'), 'Hello, World!');\n});\n";
+
+function m4Runner(h, provider, costs) {
+  const builder = new BuilderService({ store: h.app.store, config: h.app.config, jobs: h.app.jobs, commands: h.app.commands, workspaces: h.app.workspaces, provider, costs });
+  return new BuildRunner({
+    store: h.app.store, config: h.app.config, jobs: h.app.jobs, tasks: h.app.tasks,
+    checkpoints: h.app.checkpoints, commands: h.app.commands, workspaces: h.app.workspaces,
+    rollbacks: h.app.rollbacks, builder, costs
+  });
+}
+
+async function planTask(h, jobId, over = {}) {
+  return h.app.tasks.createFromPlan(jobId, {
+    task_id: 'TASK-001', title: 'greet', type: 'FEATURE', dependencies: [],
+    allowed_write_globs: ['src/**', 'tests/**'], forbidden_globs: [],
+    command_ids: ['verify_tests'], cost_budget_jpy: 100, max_attempts: 3, risk_level: 'LOW', ...over
+  }, 'PLANNER');
+}
+
+test('M4-AT-010: fault injection is repaired — broken build, classified failure, repair, commit', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    await planTask(h, job.id);
+
+    // Turn 1-2: builder writes a WRONG greet (test will fail). Turn 3-4: repair fixes it.
+    const provider = repairProvider(h.root, [
+      { text: null, toolUses: [
+        { name: 'write_file', input: { path: 'src/greet.js', content: GREET_BROKEN } },
+        { name: 'write_file', input: { path: 'tests/greet.test.js', content: GREET_TEST } }
+      ] },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'implemented' } }] },
+      { text: 'Hypothesis: greet returns the wrong greeting.', toolUses: [
+        { name: 'write_file', input: { path: 'src/greet.js', content: GREET_OK } }
+      ] },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'fixed the greeting' } }] }
+    ]);
+
+    const result = await m4Runner(h, provider).runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, ['TASK-001']);
+    assert.equal(h.app.tasks.get(job.id, 'TASK-001').status, 'COMMITTED');
+
+    const failures = h.app.store.listTaskFailures(job.id, 'TASK-001');
+    assert.equal(failures.length, 1, 'the first attempt must be recorded as a classified failure');
+    assert.equal(failures[0].error_class, 'UNIT_TEST_FAILURE');
+    assert.match(failures[0].fingerprint, /^[0-9a-f]{64}$/);
+    const roles = h.app.store.listAgentRuns(job.id).map((r) => r.role);
+    assert.deepEqual(roles, ['BUILDER', 'REPAIR'], 'attempt 2 must run as a repair');
+    assert.ok(h.app.jobs.events(job.id).map((e) => e.type).includes('TASK_FAILURE_CLASSIFIED'));
+  } finally { h.close(); }
+});
+
+test('M4-AT-006: the same fingerprint recurring stops the loop instead of retrying', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request());
+    await prepareReadyWorkspace(h, job.id);
+    await planTask(h, job.id, { max_attempts: 3 });
+
+    // Every attempt writes the SAME broken code → same failure → same fingerprint.
+    const brokenTurns = [
+      { text: null, toolUses: [
+        { name: 'write_file', input: { path: 'src/greet.js', content: GREET_BROKEN } },
+        { name: 'write_file', input: { path: 'tests/greet.test.js', content: GREET_TEST } }
+      ] },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'done' } }] }
+    ];
+    const provider = repairProvider(h.root, [...brokenTurns, ...brokenTurns, ...brokenTurns]);
+
+    const result = await m4Runner(h, provider).runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, []);
+    assert.equal(h.app.jobs.get(job.id).status, 'HUMAN_INTERVENTION_REQUIRED');
+    const intervention = h.app.store.latestOpenIntervention(job.id);
+    assert.equal(intervention.reason, 'SAME_FINGERPRINT_RECURRED');
+    // stopped at the limit (2), not after burning all 3 attempts
+    assert.equal(h.app.store.listTaskFailures(job.id, 'TASK-001').length, 2);
+  } finally { h.close(); }
+});
+
+test('M4-AT-011: hitting the hard limit settles the job at COST_LIMIT_REACHED', async () => {
+  const h = harness();
+  try {
+    const job = h.app.jobs.create(h.request({ cost_policy: { target_jpy: 1, warning_jpy: 2, hard_limit_jpy: 3 } }));
+    const ws = await prepareReadyWorkspace(h, job.id);
+    await planTask(h, job.id);
+    const costs = new CostLedger({ store: h.app.store, config: h.app.config, jobs: h.app.jobs });
+
+    // One expensive turn blows the 3 JPY limit; the next assertCanSpend refuses.
+    // model must be a priced key (the FakeProvider's own default 'fake-builder-model'
+    // is intentionally unpriced elsewhere) so the ledger actually accrues real JPY.
+    const provider = repairProvider(h.root, [
+      { text: null, toolUses: [{ name: 'write_file', input: { path: 'src/greet.js', content: GREET_BROKEN } }],
+        model: 'claude-sonnet-5', usage: { input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0 } },
+      { text: null, toolUses: [{ name: 'finish', input: { summary: 'x' } }] }
+    ]);
+
+    const result = await m4Runner(h, provider, costs).runJob(job.id, 'TEST');
+    assert.deepEqual(result.completed, []);
+    assert.equal(h.app.jobs.get(job.id).status, 'COST_LIMIT_REACHED');
+    assert.ok(h.app.store.sumCostJpy(job.id) > 0, 'cost incurred before the stop is still recorded');
+    // the workspace is left clean by the existing rollback
+    assert.equal(h.app.git.statusPorcelain(ws.repository_path).length, 0);
+  } finally { h.close(); }
 });

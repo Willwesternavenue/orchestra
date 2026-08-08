@@ -1,6 +1,10 @@
 // @ts-nocheck
 import { randomUUID } from 'node:crypto';
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { validateTaskGraph } from '../domain/task-graph.js';
+import { classifyFailure } from '../repair/error-classifier.js';
+import { computeFingerprint, extractStackFrames } from '../repair/fingerprint.js';
 
 const HALT_STATUSES = new Set([
   'PAUSED', 'CLOCK_STOPPED', 'HUMAN_INTERVENTION_REQUIRED',
@@ -17,6 +21,9 @@ export class BuildRunner {
   workspaces: any;
   rollbacks: any;
   builder: any;
+  costs: any;
+  lastLogExcerpt: any;
+  lastDiff: any;
 
   constructor(options: any) {
     this.store = options.store;
@@ -28,6 +35,39 @@ export class BuildRunner {
     this.workspaces = options.workspaces;
     this.rollbacks = options.rollbacks;
     this.builder = options.builder;
+    this.costs = options.costs;
+  }
+
+  // 失敗を決定論的に分類して task_failures に残す。ログはイベントに載せず
+  // evidence_path から参照する(§22.3)。
+  private recordFailure(jobId: string, task: any, attempt: number, failure: any, actor: string): any {
+    let stdout = '';
+    let stderr = '';
+    const runs = this.store.listCommandRuns(jobId);
+    const last = runs.length > 0 ? runs[runs.length - 1] : null;
+    if (last) {
+      try { stdout = last.stdout_path ? readFileSync(last.stdout_path, 'utf8').slice(0, 20000) : ''; } catch { /* ignore */ }
+      try { stderr = last.stderr_path ? readFileSync(last.stderr_path, 'utf8').slice(0, 20000) : ''; } catch { /* ignore */ }
+    }
+    const classified = classifyFailure({
+      errorCode: failure.error_code ?? null, commandId: failure.command_id,
+      status: failure.status, stdout, stderr
+    });
+    const fingerprint = computeFingerprint({
+      errorClass: classified.errorClass, commandId: failure.command_id,
+      message: classified.message, stackFrames: extractStackFrames(`${stderr}\n${stdout}`)
+    });
+    const now = new Date().toISOString();
+    this.store.insertTaskFailure({
+      id: `TF-${randomUUID()}`, job_id: jobId, task_id: task.id, attempt,
+      error_class: classified.errorClass, fingerprint, command_id: failure.command_id,
+      message: classified.message, evidence_path: last?.stdout_path ?? null, created_at: now
+    }, {
+      id: `EVT-${randomUUID()}`, job_id: jobId, task_id: task.id,
+      type: 'TASK_FAILURE_CLASSIFIED', actor, timestamp: now,
+      metadata: { attempt, error_class: classified.errorClass, fingerprint, command_id: failure.command_id }
+    });
+    return { errorClass: classified.errorClass, fingerprint, message: classified.message, logExcerpt: `${stderr}\n${stdout}`.slice(0, this.config.repair?.log_excerpt_bytes ?? 4000) };
   }
 
   async runJob(jobId: string, actor = 'RUNNER'): Promise<any> {
@@ -66,6 +106,15 @@ export class BuildRunner {
         break;
       }
 
+      if (this.costs) {
+        try { this.costs.assertCanSpend(jobId); }
+        catch (error) {
+          this.jobs.transition(jobId, 'COST_LIMIT_REACHED', { actor, reason: 'cost hard limit reached' });
+          escalated = task.id;
+          break;
+        }
+      }
+
       const attempt = task.attempt_count + 1;
       const retry = attempt > 1;
       if (!retry) {
@@ -78,17 +127,46 @@ export class BuildRunner {
       if (task.fixture_path) {
         this.tasks.applyFixture(jobId, task.id, workspacePath, actor);
       } else {
-        // Plan-derived task: the Main Builder produces the working-tree change.
-        // Pass/fail is still decided below by the task's command_ids, never by the agent.
+        // Plan-derived task: the Main Builder (or, on retry, the Repair Agent)
+        // produces the working-tree change. Pass/fail is still decided below by the
+        // task's command_ids, never by the agent.
         // A provider failure (5xx past retries, timeout, exhausted fake script) must not
         // escape runJob uncaught — that would leave the task RUNNING (a status
         // nextRunnable never selects) and wedge the job forever. Route it into the same
         // failure machinery as a failed verify command instead.
+        const priorFailures = this.store.listTaskFailures(jobId, task.id);
+        const prior = priorFailures.length > 0 ? priorFailures[priorFailures.length - 1] : null;
+        const repairing = attempt > 1 && prior !== null;
         try {
-          await this.builder.build({ jobId, task, workspace, actor });
+          await this.builder.build({
+            jobId, task, workspace, actor,
+            role: repairing ? 'REPAIR' : 'BUILDER',
+            failure: repairing ? {
+              errorClass: prior.error_class, fingerprint: prior.fingerprint,
+              commandId: prior.command_id, message: prior.message,
+              logExcerpt: this.lastLogExcerpt ?? '(no log captured)',
+              diff: this.lastDiff ?? '(no diff captured)'
+            } : undefined
+          });
         } catch (error) {
           failure = { command_id: '<builder>', status: 'BUILDER_ERROR', error_code: (error as any)?.code ?? 'MODEL_PROVIDER_ERROR' };
         }
+      }
+
+      // §17.5: 人間判断なしに再開しない。コストのハードリミットは終端であり、
+      // retry も escalate もしない(通常の失敗処理とは別ルート)。
+      if (failure && failure.error_code === 'COST_LIMIT') {
+        this.tasks.setStatus(jobId, task.id, 'FAILED', { actor, metadata: { attempt, ...failure } });
+        const cpForCost = this.store.latestCheckpoint(jobId);
+        if (cpForCost) {
+          await this.rollbacks.rollback({
+            jobId, checkpointId: cpForCost.checkpoint_id, taskId: task.id, attempt, actor,
+            reason: 'cost hard limit reached'
+          });
+        }
+        this.jobs.transition(jobId, 'COST_LIMIT_REACHED', { actor, reason: 'cost hard limit reached' });
+        escalated = task.id;
+        break;
       }
 
       this.jobs.transition(jobId, 'TASK_VERIFYING', { actor, reason: `verify ${task.id} attempt ${attempt}` });
@@ -121,11 +199,50 @@ export class BuildRunner {
       } else {
         this.tasks.setStatus(jobId, task.id, 'FAILED', { actor, metadata: { attempt, ...failure } });
       }
+      const classified = this.recordFailure(jobId, task, attempt, failure, actor);
+      this.lastLogExcerpt = classified.logExcerpt;
       const checkpoint = this.store.latestCheckpoint(jobId);
       await this.rollbacks.rollback({
         jobId, checkpointId: checkpoint.checkpoint_id, taskId: task.id, attempt, actor,
         reason: `attempt ${attempt} failed: ${failure.command_id}`
       });
+
+      try {
+        const evidenceDiff = join(this.config.storage.home_path, 'orchestrator-output', jobId, 'attempts', `${task.id}-${attempt}`, 'diff.patch');
+        this.lastDiff = existsSync(evidenceDiff)
+          ? readFileSync(evidenceDiff, 'utf8').slice(0, this.config.repair?.diff_excerpt_bytes ?? 8000)
+          : '(no diff captured)';
+      } catch { this.lastDiff = '(no diff captured)'; }
+
+      // §15.3: 同一 Fingerprint が上限回数再発したら、同じ壁に当たり続けない。
+      // WARNING モードでは §17.4「同一エラーの追加試行を禁止」に従い上限を 1 に絞る。
+      const fingerprintLimit = this.jobs.get(jobId).cost_mode === 'WARNING'
+        ? 1
+        : (this.config.runtime?.max_same_error_fingerprint ?? 2);
+      const recurrences = this.store.countFailuresByFingerprint(jobId, task.id, classified.fingerprint);
+      // Only preempt a retry that would otherwise happen: on the task's final attempt
+      // there is no further attempt to save, so the existing REPEATED_FAILURE path
+      // below already terminates correctly and is left as the single source of truth.
+      if (recurrences >= fingerprintLimit && attempt < task.max_attempts) {
+        this.tasks.setStatus(jobId, task.id, 'ESCALATED', { actor, metadata: { attempt, fingerprint: classified.fingerprint } });
+        const recurredAt = new Date().toISOString();
+        this.store.insertIntervention({
+          id: `HI-${randomUUID()}`, job_id: jobId, task_id: task.id,
+          reason: 'SAME_FINGERPRINT_RECURRED', resolution: null,
+          checkpoint_id: checkpoint.checkpoint_id, direct_code_edit: 0,
+          note: `${classified.errorClass} recurred ${recurrences} times (${classified.fingerprint.slice(0, 8)})`,
+          operator: null, created_at: recurredAt, resolved_at: null
+        }, {
+          id: `EVT-${randomUUID()}`, job_id: jobId, task_id: task.id,
+          type: 'HUMAN_INTERVENTION', actor, timestamp: recurredAt,
+          metadata: { reason: 'SAME_FINGERPRINT_RECURRED', fingerprint: classified.fingerprint, recurrences }
+        });
+        this.jobs.transition(jobId, 'HUMAN_INTERVENTION_REQUIRED', {
+          actor, reason: `${task.id}: same failure fingerprint recurred`
+        });
+        escalated = task.id;
+        break;
+      }
 
       if (attempt < task.max_attempts) {
         this.jobs.transition(jobId, 'TASK_REPAIRING', { actor, reason: `retry ${task.id}` });
